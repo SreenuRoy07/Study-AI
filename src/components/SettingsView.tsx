@@ -20,7 +20,24 @@ export function SettingsView({ registerGuard }: SettingsViewProps) {
   const [examDate, setExamDate] = useState(baseExamDate);
   const [dailyHours, setDailyHours] = useState(baseHours);
   const [lang, setLang] = useState<LanguageCode>(baseLang);
+  const [hasEdited, setHasEdited] = useState(false);
   const [saved, setSaved] = useState(false);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (hasEdited) return;
+    setDisplayName(baseName);
+    setStudyGoal(baseGoal);
+    setExamDate(baseExamDate);
+    setDailyHours(baseHours);
+    setLang(baseLang);
+  }, [hasEdited, baseName, baseGoal, baseExamDate, baseHours, baseLang]);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    };
+  }, []);
 
   const isDirty = useMemo(
     () =>
@@ -51,6 +68,7 @@ export function SettingsView({ registerGuard }: SettingsViewProps) {
     setExamDate(baseExamDate);
     setDailyHours(baseHours);
     setLang(baseLang);
+    setHasEdited(false);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -62,8 +80,10 @@ export function SettingsView({ registerGuard }: SettingsViewProps) {
       dailyStudyHours: dailyHours,
       preferredLanguage: lang,
     });
+    setHasEdited(false);
     setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
+    if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = setTimeout(() => setSaved(false), 2500);
   };
 
   return (
@@ -88,7 +108,10 @@ export function SettingsView({ registerGuard }: SettingsViewProps) {
             </label>
             <input
               value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
+              onChange={(e) => {
+                setDisplayName(e.target.value);
+                setHasEdited(true);
+              }}
               className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-[#0F152B] border border-slate-200 dark:border-slate-700 text-sm"
             />
           </div>
@@ -98,7 +121,10 @@ export function SettingsView({ registerGuard }: SettingsViewProps) {
             </label>
             <select
               value={lang}
-              onChange={(e) => setLang(e.target.value as LanguageCode)}
+              onChange={(e) => {
+                setLang(e.target.value as LanguageCode);
+                setHasEdited(true);
+              }}
               className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-[#0F152B] border border-slate-200 dark:border-slate-700 text-sm"
             >
               <option value="en">English</option>
@@ -114,7 +140,10 @@ export function SettingsView({ registerGuard }: SettingsViewProps) {
           </label>
           <input
             value={studyGoal}
-            onChange={(e) => setStudyGoal(e.target.value)}
+            onChange={(e) => {
+              setStudyGoal(e.target.value);
+              setHasEdited(true);
+            }}
             placeholder="e.g. Score 90%+ in Semester Finals"
             className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-[#0F152B] border border-slate-200 dark:border-slate-700 text-sm"
           />
@@ -128,7 +157,10 @@ export function SettingsView({ registerGuard }: SettingsViewProps) {
             <input
               type="date"
               value={examDate}
-              onChange={(e) => setExamDate(e.target.value)}
+              onChange={(e) => {
+                setExamDate(e.target.value);
+                setHasEdited(true);
+              }}
               className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-[#0F152B] border border-slate-200 dark:border-slate-700 text-sm"
             />
           </div>
@@ -142,7 +174,10 @@ export function SettingsView({ registerGuard }: SettingsViewProps) {
               min="0.5"
               max="14"
               value={dailyHours}
-              onChange={(e) => setDailyHours(Number(e.target.value))}
+              onChange={(e) => {
+                setDailyHours(Number(e.target.value));
+                setHasEdited(true);
+              }}
               className="w-full h-10 px-3.5 rounded-xl bg-slate-50 dark:bg-[#0F152B] border border-slate-200 dark:border-slate-700 text-sm"
             />
           </div>

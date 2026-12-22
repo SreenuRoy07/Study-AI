@@ -4,6 +4,7 @@ import express from "express";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import zlib from "zlib";
 import { z } from "zod";
 
 // server/gemini.ts
@@ -11,11 +12,15 @@ import crypto from "crypto";
 import { GoogleGenAI } from "@google/genai";
 var DEFAULT_MODEL = "gemini-helium";
 var FAST_MODEL = "gemini-3.5-flash-lite";
+var PRIMARY_MODEL = FAST_MODEL;
 var ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   httpOptions: {
     headers: {
       "User-Agent": "aistudio-build"
+    },
+    retryOptions: {
+      attempts: 1
     }
   }
 });
@@ -25,6 +30,9 @@ var audioAi = new GoogleGenAI({
   httpOptions: {
     headers: {
       "User-Agent": "aistudio-build"
+    },
+    retryOptions: {
+      attempts: 1
     }
   }
 });
@@ -75,6 +83,38 @@ var ttsCache = new LruTtlCache(
   2 * 60 * 60 * 1e3
 );
 var embeddingCache = new LruTtlCache(400, 60 * 60 * 1e3);
+var modelCooldownUntil = /* @__PURE__ */ new Map();
+function isModelAvailable(model) {
+  const until = modelCooldownUntil.get(model);
+  if (!until) return true;
+  if (Date.now() >= until) {
+    modelCooldownUntil.delete(model);
+    return true;
+  }
+  return false;
+}
+function markModelFailure(model, error) {
+  const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  if (isDailyQuotaError(error)) {
+    modelCooldownUntil.set(model, Date.now() + 2 * 60 * 60 * 1e3);
+  } else if (msg.includes("429") || msg.includes("resource_exhausted")) {
+    modelCooldownUntil.set(model, Date.now() + 2 * 60 * 1e3);
+  } else if (msg.includes("timed out") || msg.includes("503") || msg.includes("unavailable")) {
+    modelCooldownUntil.set(model, Date.now() + 30 * 1e3);
+  }
+}
+function compactContext(text, maxChars) {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  const headLen = Math.floor(maxChars * 0.4);
+  const midLen = Math.floor(maxChars * 0.35);
+  const tailLen = maxChars - headLen - midLen - 40;
+  const midStart = Math.max(headLen, Math.floor((clean.length - midLen) / 2));
+  const head = clean.slice(0, headLen).trimEnd();
+  const mid = clean.slice(midStart, midStart + midLen).trim();
+  const tail = tailLen > 0 ? clean.slice(clean.length - tailLen).trimStart() : "";
+  return [head, mid, tail].filter(Boolean).join("\n\n[...]\n\n");
+}
 function isDailyQuotaError(error) {
   const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
   return msg.includes("per day") || msg.includes("daily") || msg.includes("requests per day") || msg.includes("free tier");
@@ -83,6 +123,13 @@ function isTransientError(error) {
   if (isDailyQuotaError(error)) return false;
   const msg = error instanceof Error ? error.message : String(error);
   return msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("500") || msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("DEADLINE_EXCEEDED") || msg.includes("ECONNRESET") || msg.includes("ETIMEDOUT") || msg.includes("fetch failed") || msg.includes("timed out");
+}
+function buildModelOrder(preferredModel) {
+  const alt = preferredModel === FAST_MODEL ? DEFAULT_MODEL : FAST_MODEL;
+  const candidates = [preferredModel, alt];
+  const available = candidates.filter((m) => isModelAvailable(m));
+  if (available.length > 0) return available;
+  return [FAST_MODEL, DEFAULT_MODEL];
 }
 async function withRetry(fn, options = {}) {
   const { retries = 2, timeoutMs = 45e3, baseDelayMs = 450 } = options;
@@ -147,13 +194,13 @@ function formatGeminiError(error) {
   }
   return { status: 500, message: raw || "An unexpected AI processing error occurred." };
 }
-async function generateStructuredJson(prompt, schema, systemInstruction, thinkingOrOpts = "low") {
+async function generateStructuredJson(prompt, schema, systemInstruction, thinkingOrOpts = "minimal") {
   ensureGeminiKey();
   const opts = typeof thinkingOrOpts === "string" ? { thinkingLevel: thinkingOrOpts } : thinkingOrOpts;
-  const preferredModel = opts.model ?? DEFAULT_MODEL;
-  const thinkingLevel = opts.thinkingLevel ?? "low";
-  const timeoutMs = opts.timeoutMs ?? 45e3;
-  const retries = opts.retries ?? 2;
+  const preferredModel = opts.model ?? PRIMARY_MODEL;
+  const thinkingLevel = opts.thinkingLevel ?? "minimal";
+  const timeoutMs = opts.timeoutMs ?? 25e3;
+  const retries = opts.retries ?? 1;
   const invoke = async (modelName) => {
     const useThinking = modelName === FAST_MODEL && thinkingLevel === "minimal" ? void 0 : { thinking_level: thinkingLevel };
     return withRetry(
@@ -172,17 +219,26 @@ async function generateStructuredJson(prompt, schema, systemInstruction, thinkin
       { retries, timeoutMs }
     );
   };
+  const models = buildModelOrder(preferredModel);
   let interaction;
-  try {
-    interaction = await invoke(preferredModel);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const fallbackModel = preferredModel === DEFAULT_MODEL ? FAST_MODEL : DEFAULT_MODEL;
-    if (isDailyQuotaError(err) || msg.includes("429") || msg.includes("404") || msg.includes("NOT_FOUND") || msg.includes("INVALID_ARGUMENT") || msg.includes("thinking_level")) {
-      interaction = await invoke(fallbackModel);
-    } else {
-      throw err;
+  let lastError;
+  for (let i = 0; i < models.length; i++) {
+    const modelName = models[i];
+    try {
+      interaction = await invoke(modelName);
+      break;
+    } catch (err) {
+      lastError = err;
+      markModelFailure(modelName, err);
+      const msg = err instanceof Error ? err.message : String(err);
+      const canFallback = i < models.length - 1 && (isDailyQuotaError(err) || msg.includes("429") || msg.includes("404") || msg.includes("503") || msg.includes("NOT_FOUND") || msg.includes("INVALID_ARGUMENT") || msg.includes("thinking_level") || msg.includes("timed out"));
+      if (!canFallback) {
+        throw err;
+      }
     }
+  }
+  if (!interaction) {
+    throw lastError ?? new Error("The AI service failed to respond. Please try again.");
   }
   const rawText = interaction.output_text?.trim();
   if (!rawText) {
@@ -197,6 +253,7 @@ async function generateStructuredJson(prompt, schema, systemInstruction, thinkin
 }
 async function createInteractionStreamWithFallback(params) {
   ensureGeminiKey();
+  const preferredModel = params.model ?? PRIMARY_MODEL;
   const run = (modelName) => {
     const useThinking = modelName === FAST_MODEL && (params.thinkingLevel ?? "minimal") === "minimal" ? void 0 : { thinking_level: params.thinkingLevel ?? "minimal" };
     return ai.interactions.create({
@@ -208,19 +265,27 @@ async function createInteractionStreamWithFallback(params) {
       store: false
     });
   };
-  try {
-    return await run(params.model);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const fallbackModel = params.model === DEFAULT_MODEL ? FAST_MODEL : DEFAULT_MODEL;
-    if (isDailyQuotaError(err) || msg.includes("429") || msg.includes("404") || msg.includes("NOT_FOUND") || msg.includes("thinking_level")) {
-      return await run(fallbackModel);
+  const models = buildModelOrder(preferredModel);
+  let lastError;
+  for (let i = 0; i < models.length; i++) {
+    const modelName = models[i];
+    try {
+      return await run(modelName);
+    } catch (err) {
+      lastError = err;
+      markModelFailure(modelName, err);
+      const msg = err instanceof Error ? err.message : String(err);
+      const canFallback = i < models.length - 1 && (isDailyQuotaError(err) || msg.includes("429") || msg.includes("404") || msg.includes("503") || msg.includes("NOT_FOUND") || msg.includes("thinking_level"));
+      if (!canFallback) {
+        throw err;
+      }
     }
-    throw err;
   }
+  throw lastError ?? new Error("Unable to start AI stream.");
 }
 async function createInteractionTextWithFallback(params) {
   ensureGeminiKey();
+  const preferredModel = params.model ?? PRIMARY_MODEL;
   const run = (modelName) => {
     const useThinking = modelName === FAST_MODEL && (params.thinkingLevel ?? "minimal") === "minimal" ? void 0 : { thinking_level: params.thinkingLevel ?? "minimal" };
     return withRetry(
@@ -231,19 +296,26 @@ async function createInteractionTextWithFallback(params) {
         ...useThinking ? { generation_config: useThinking } : {},
         store: false
       }),
-      { retries: 1, timeoutMs: params.timeoutMs ?? 4e4 }
+      { retries: 1, timeoutMs: params.timeoutMs ?? 25e3 }
     );
   };
-  try {
-    return await run(params.model);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const fallbackModel = params.model === DEFAULT_MODEL ? FAST_MODEL : DEFAULT_MODEL;
-    if (isDailyQuotaError(err) || msg.includes("429") || msg.includes("404") || msg.includes("NOT_FOUND") || msg.includes("thinking_level")) {
-      return await run(fallbackModel);
+  const models = buildModelOrder(preferredModel);
+  let lastError;
+  for (let i = 0; i < models.length; i++) {
+    const modelName = models[i];
+    try {
+      return await run(modelName);
+    } catch (err) {
+      lastError = err;
+      markModelFailure(modelName, err);
+      const msg = err instanceof Error ? err.message : String(err);
+      const canFallback = i < models.length - 1 && (isDailyQuotaError(err) || msg.includes("429") || msg.includes("404") || msg.includes("503") || msg.includes("NOT_FOUND") || msg.includes("thinking_level") || msg.includes("timed out"));
+      if (!canFallback) {
+        throw err;
+      }
     }
-    throw err;
   }
+  throw lastError ?? new Error("Unable to generate AI text.");
 }
 async function embedTexts(texts) {
   ensureGeminiKey();
@@ -291,7 +363,7 @@ async function embedTexts(texts) {
       }
     }
   };
-  const concurrency = 3;
+  const concurrency = 4;
   for (let i = 0; i < batches.length; i += concurrency) {
     await Promise.all(batches.slice(i, i + concurrency).map(runBatch));
   }
@@ -356,12 +428,12 @@ function detectChaptersAndTopics(pages) {
   }
   return { chapters: chapters.slice(0, 20), topics: topics.slice(0, 18) };
 }
-function buildChunks(pages, chapters, maxChars = 950, overlap = 120) {
+function buildChunks(pages, chapters, maxChars = 1100, overlap = 120) {
   const result = [];
   const seenHashes = /* @__PURE__ */ new Set();
   let duplicateCount = 0;
   let currentChapter = chapters[0] ?? "Section 1";
-  const MAX_CHUNKS = 60;
+  const MAX_CHUNKS = 45;
   for (let pIdx = 0; pIdx < pages.length && result.length < MAX_CHUNKS; pIdx++) {
     const pageText = cleanText(pages[pIdx] ?? "");
     if (pageText.length < 20) continue;
@@ -432,26 +504,40 @@ async function extractPptxPages(buffer) {
 async function extractViaGeminiOcr(buffer, mimeType) {
   ensureGeminiKey();
   const base64 = buffer.toString("base64");
-  const interaction = await withRetry(
-    () => ai.interactions.create({
-      model: DEFAULT_MODEL,
-      input: [
-        {
-          type: mimeType === "application/pdf" ? "document" : "image",
-          mime_type: mimeType,
-          data: base64
-        },
-        {
-          type: "text",
-          text: 'Extract ALL readable text accurately from this document, preserving headings, chapters, formulas, bullet lists, and page breaks (separate pages with "--- PAGE ---"). Output only the extracted text.'
-        }
-      ],
-      generation_config: { thinking_level: "minimal" },
-      store: false
-    }),
-    { retries: 1, timeoutMs: 6e4 }
-  );
-  return interaction.output_text?.trim() ?? "";
+  const candidates = [FAST_MODEL, DEFAULT_MODEL].filter((m) => isModelAvailable(m));
+  const models = candidates.length > 0 ? candidates : [FAST_MODEL, DEFAULT_MODEL];
+  let lastError;
+  for (let i = 0; i < models.length; i++) {
+    const modelName = models[i];
+    try {
+      const useThinking = modelName === FAST_MODEL ? void 0 : { thinking_level: "minimal" };
+      const interaction = await withRetry(
+        () => ai.interactions.create({
+          model: modelName,
+          input: [
+            {
+              type: mimeType === "application/pdf" ? "document" : "image",
+              mime_type: mimeType,
+              data: base64
+            },
+            {
+              type: "text",
+              text: 'Extract ALL readable text accurately from this document, preserving headings, chapters, formulas, bullet lists, and page breaks (separate pages with "--- PAGE ---"). Output only the extracted text.'
+            }
+          ],
+          ...useThinking ? { generation_config: useThinking } : {},
+          store: false
+        }),
+        { retries: 1, timeoutMs: 45e3 }
+      );
+      return interaction.output_text?.trim() ?? "";
+    } catch (err) {
+      lastError = err;
+      markModelFailure(modelName, err);
+      if (i >= models.length - 1) throw err;
+    }
+  }
+  throw lastError ?? new Error("AI OCR failed.");
 }
 async function processStudyFile(buffer, fileName, mimeType) {
   const contentHash = hashBuffer(buffer);
@@ -609,6 +695,33 @@ app.use((_req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   next();
 });
+app.use((req, res, next) => {
+  const accept = String(req.headers["accept-encoding"] || "");
+  if (!accept.includes("gzip")) {
+    next();
+    return;
+  }
+  const origJson = res.json.bind(res);
+  res.json = ((body) => {
+    if (res.headersSent) return origJson(body);
+    const jsonStr = JSON.stringify(body);
+    if (!jsonStr || jsonStr.length < 2048) {
+      return origJson(body);
+    }
+    try {
+      const compressed = zlib.gzipSync(Buffer.from(jsonStr));
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.setHeader("Content-Length", String(compressed.length));
+      res.end(compressed);
+      return res;
+    } catch {
+      return origJson(body);
+    }
+  });
+  next();
+});
 app.use(express.json({ limit: "12mb" }));
 var upload = multer({
   storage: multer.memoryStorage(),
@@ -737,7 +850,8 @@ app.post("/api/ai/summarize", async (req, res) => {
       return;
     }
     const { title, context, summaryType, difficulty, length, forceRegenerate = false } = parsed.data;
-    const cacheKey = hashKey("summarize", title, context, summaryType, difficulty, length);
+    const compact = compactContext(context, 14e3);
+    const cacheKey = hashKey("summarize", title, compact, summaryType, difficulty, length);
     const schema = {
       type: "object",
       properties: {
@@ -757,7 +871,6 @@ app.post("/api/ai/summarize", async (req, res) => {
       },
       required: ["headline", "overview", "keyPoints", "definitions", "revisionNotes", "examTips"]
     };
-    const thinkingLevel = length === "short" || summaryType === "concise" ? "minimal" : "low";
     await sendCachedJson(
       res,
       cacheKey,
@@ -767,10 +880,10 @@ app.post("/api/ai/summarize", async (req, res) => {
         `Create a ${length}, ${summaryType} study summary at a ${difficulty} level for "${title}". Only use facts grounded in the source material.
 
 SOURCE:
-${context}`,
+${compact}`,
         schema,
         "You are StudyAI, an expert academic summarizer. Be crisp, structured, accurate, and exam-focused. Never invent facts not present in the source.",
-        { thinkingLevel }
+        { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
   } catch (err) {
@@ -829,8 +942,8 @@ ${contextBlock}
 
 STUDENT QUESTION:
 ${question}`;
-    const thinkingLevel = level === "advanced" ? "low" : "minimal";
-    const preferredModel = level === "advanced" ? DEFAULT_MODEL : FAST_MODEL;
+    const thinkingLevel = "minimal";
+    const preferredModel = FAST_MODEL;
     if (stream) {
       const eventStream = await createInteractionStreamWithFallback({
         model: preferredModel,
@@ -1003,7 +1116,8 @@ app.post("/api/ai/notes", async (req, res) => {
     }
     ensureGeminiKey();
     const { title, context, noteStyle, stream = false, forceRegenerate = false } = parsed.data;
-    const cacheKey = hashKey("notes", title, context, noteStyle);
+    const compact = compactContext(context, 16e3);
+    const cacheKey = hashKey("notes", title, compact, noteStyle);
     const cachedMarkdown = !forceRegenerate ? aiResponseCache.get(cacheKey)?.markdown : void 0;
     if (cachedMarkdown !== void 0) {
       res.setHeader("X-Cache", "HIT");
@@ -1027,10 +1141,10 @@ app.post("/api/ai/notes", async (req, res) => {
     const prompt = `Generate clean ${noteStyle.replace("_", " ")} study notes in Markdown for "${title}". Include clear headings, bullet summaries, key formulas/terms, bold definitions, and a quick recap box.
 
 SOURCE:
-${context}`;
+${compact}`;
     const systemInstruction = "You are StudyAI Notes Architect. Format high-clarity academic Markdown notes strictly grounded in the provided text.";
-    const thinkingLevel = noteStyle === "detailed" ? "low" : "minimal";
-    const preferredModel = noteStyle === "detailed" ? DEFAULT_MODEL : FAST_MODEL;
+    const thinkingLevel = "minimal";
+    const preferredModel = FAST_MODEL;
     if (stream) {
       const eventStream = await createInteractionStreamWithFallback({
         model: preferredModel,
@@ -1102,7 +1216,8 @@ app.post("/api/ai/mindmap", async (req, res) => {
       return;
     }
     const { title, context, forceRegenerate = false } = parsed.data;
-    const cacheKey = hashKey("mindmap", title, context);
+    const compact = compactContext(context, 12e3);
+    const cacheKey = hashKey("mindmap", title, compact);
     const schema = {
       type: "object",
       properties: {
@@ -1144,10 +1259,10 @@ app.post("/api/ai/mindmap", async (req, res) => {
         `Convert "${title}" into an interactive hierarchical mind map with 4 to 6 primary branches and 2 to 4 subtopics each.
 
 SOURCE:
-${context}`,
+${compact}`,
         schema,
         "You are StudyAI Mind Map Designer. Capture core concepts and clear hierarchical relationships accurately.",
-        { thinkingLevel: "minimal" }
+        { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
   } catch (err) {
@@ -1168,7 +1283,8 @@ app.post("/api/ai/questions", async (req, res) => {
       return;
     }
     const { title, context, count, forceRegenerate = false } = parsed.data;
-    const cacheKey = hashKey("questions", title, context, count);
+    const compact = compactContext(context, 14e3);
+    const cacheKey = hashKey("questions", title, compact, count);
     const schema = {
       type: "object",
       properties: {
@@ -1199,10 +1315,10 @@ app.post("/api/ai/questions", async (req, res) => {
         `Generate ${count} high-value examination questions (mix of short-answer, long-answer, conceptual, and application-based) from "${title}".
 
 SOURCE:
-${context}`,
+${compact}`,
         schema,
         "You are StudyAI Exam Coach. Produce realistic, curriculum-aligned questions with accurate model answers grounded in the source.",
-        { thinkingLevel: "low" }
+        { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
   } catch (err) {
@@ -1224,7 +1340,8 @@ app.post("/api/ai/flashcards", async (req, res) => {
       return;
     }
     const { subject, context, count, focusTopics = [], forceRegenerate = false } = parsed.data;
-    const cacheKey = hashKey("flashcards", subject, context, count, focusTopics.join("|"));
+    const compact = compactContext(context, 12e3);
+    const cacheKey = hashKey("flashcards", subject, compact, count, focusTopics.join("|"));
     const schema = {
       type: "object",
       properties: {
@@ -1255,10 +1372,10 @@ app.post("/api/ai/flashcards", async (req, res) => {
         `Generate ${count} crisp active-recall flashcards for subject "${subject}". ${focusHint}
 
 SOURCE:
-${context}`,
+${compact}`,
         schema,
         "You are StudyAI Flashcard Designer. Keep questions sharp and atomic, answers accurate and concise, and explanations intuitive.",
-        { thinkingLevel: "minimal" }
+        { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
   } catch (err) {
@@ -1305,18 +1422,18 @@ app.post("/api/ai/quiz", async (req, res) => {
       required: ["questions"]
     };
     const weakHint = parsed.data.weakTopics?.length ? `Emphasize weak topics: ${parsed.data.weakTopics.join(", ")}.` : "";
-    const thinkingLevel = parsed.data.difficulty === "easy" ? "minimal" : "low";
+    const compact = compactContext(parsed.data.context, 12e3);
     const data = await generateStructuredJson(
-      `Generate a ${parsed.data.count}-question ${parsed.data.difficulty} quiz titled "${parsed.data.title}" for subject "${parsed.data.subject}". Allowed question types: ${parsed.data.questionTypes.join(", ")}. ${weakHint}
-For mcq provide exactly 4 distinct options and set correctAnswer to the EXACT text of the right option.
-For true_false provide options ["True", "False"] and set correctAnswer to "True" or "False".
-For short_answer provide options [] and set correctAnswer to the concise reference answer.
+      `Generate a ${parsed.data.count}-question ${parsed.data.difficulty} quiz titled "${parsed.data.title}" for subject "${parsed.data.subject}". Types: ${parsed.data.questionTypes.join(", ")}. ${weakHint}
+mcq: 4 distinct options, correctAnswer matches exact option text.
+true_false: options ["True", "False"], correctAnswer "True" or "False".
+short_answer: options [], concise reference correctAnswer.
 
 SOURCE:
-${parsed.data.context}`,
+${compact}`,
       schema,
-      "You are StudyAI Assessment Engine. Create unambiguous, fair, curriculum-grade questions with clear explanations grounded in the source material.",
-      { thinkingLevel }
+      "You are StudyAI Assessment Engine. Create unambiguous, accurate questions with clear explanations grounded in the source.",
+      { model: FAST_MODEL, thinkingLevel: "minimal" }
     );
     res.json(data);
   } catch (err) {
@@ -1384,7 +1501,8 @@ app.post("/api/ai/feynman", async (req, res) => {
       return;
     }
     const { topic, explanation, context, forceRegenerate = false } = parsed.data;
-    const cacheKey = hashKey("feynman", topic, explanation, context ?? "");
+    const compact = context ? compactContext(context, 8e3) : "";
+    const cacheKey = hashKey("feynman", topic, explanation, compact);
     const schema = {
       type: "object",
       properties: {
@@ -1416,11 +1534,11 @@ app.post("/api/ai/feynman", async (req, res) => {
 
 "${explanation}"
 
-${context ? `REFERENCE MATERIAL:
-${context}` : ""}`,
+${compact ? `REFERENCE MATERIAL:
+${compact}` : ""}`,
         schema,
         "You are StudyAI Feynman Coach. Encourage clarity, catch subtle misconceptions kindly, and provide an exemplary simple explanation.",
-        { thinkingLevel: "low" }
+        { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
   } catch (err) {
@@ -1440,7 +1558,8 @@ app.post("/api/ai/exam-paper-analyze", async (req, res) => {
       return;
     }
     const { title, context, forceRegenerate = false } = parsed.data;
-    const cacheKey = hashKey("exam-paper", title, context);
+    const compact = compactContext(context, 16e3);
+    const cacheKey = hashKey("exam-paper", title, compact);
     const schema = {
       type: "object",
       properties: {
@@ -1472,10 +1591,10 @@ app.post("/api/ai/exam-paper-analyze", async (req, res) => {
         `Analyze this previous exam paper "${title}". Identify repeated topics, question style patterns, and prioritized revision areas.
 
 PAPER:
-${context}`,
+${compact}`,
         schema,
         "You are StudyAI Exam Pattern Strategist. Produce practical, evidence-backed exam insights strictly from the provided paper.",
-        { thinkingLevel: "low" }
+        { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
   } catch (err) {
@@ -1563,7 +1682,7 @@ Current level: ${parsed.data.prepLevel}
 Generate 10 to 16 well-paced sessions using YYYY-MM-DD dates starting from ${start}. Balance study, flashcards, revision, and quiz blocks.`,
         schema,
         "You are StudyAI Study Scheduler. Design sustainable, prioritized schedules grounded in spaced repetition and exam readiness.",
-        { thinkingLevel: "minimal" }
+        { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
   } catch (err) {
@@ -1620,7 +1739,7 @@ app.post("/api/ai/learning-path", async (req, res) => {
         `Organize these "${parsed.data.subject}" topics into a prerequisite-aware learning path: ${parsed.data.topics.join(", ")}. Weak topics to prioritize: ${(parsed.data.weakTopics ?? []).join(", ") || "none"}. Mark the first step as "recommended" and others "upcoming".`,
         schema,
         "You are StudyAI Curriculum Architect.",
-        { thinkingLevel: "minimal" }
+        { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
   } catch (err) {

@@ -18,7 +18,7 @@ import { StudyAILogo } from './StudyAILogo.tsx';
 
 type AuthMode = 'login' | 'register' | 'reset';
 
-const HERO_ROBOT_IMG = '/src/assets/images/hero_study_robot_1797940229073.jpg';
+import HERO_ROBOT_IMG from '../assets/images/hero_study_robot_1797940229073.jpg';
 
 export function AuthScreen() {
   const { signInWithGoogle, signInWithEmail, registerWithEmail, resetPassword } = useAuth();

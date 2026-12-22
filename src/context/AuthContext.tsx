@@ -44,6 +44,7 @@ function getInitialTheme(): 'light' | 'dark' {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [, setUserRevision] = useState(0);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [theme, setTheme] = useState<'light' | 'dark'>(getInitialTheme);
@@ -216,7 +217,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const refreshed = auth.currentUser;
     if (refreshed.emailVerified) {
       await refreshed.getIdToken(true);
-      setUser({ ...refreshed } as User);
+      // Keep the real Firebase User instance so prototype methods remain intact
+      setUser(refreshed);
+      setUserRevision((v) => v + 1);
       await ensureProfileDocument(refreshed);
       return true;
     }

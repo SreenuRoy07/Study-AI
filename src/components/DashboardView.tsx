@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -29,10 +29,10 @@ interface DashboardViewProps {
   onNavigate: (section: NavSection, subTab?: string) => void;
 }
 
-const HERO_ROBOT_IMG = '/src/assets/images/hero_study_robot_1797940229073.jpg';
-const EMPTY_WEAK_IMG = '/src/assets/images/empty_weak_topics_1797940231227.jpg';
-const EMPTY_PLANNER_IMG = '/src/assets/images/empty_study_planner_1797940230707.jpg';
-const PROMO_BOOKS_IMG = '/src/assets/images/promo_recommendation_books_1797940230552.jpg';
+import HERO_ROBOT_IMG from '../assets/images/hero_study_robot_1797940229073.jpg';
+import EMPTY_WEAK_IMG from '../assets/images/empty_weak_topics_1797940231227.jpg';
+import EMPTY_PLANNER_IMG from '../assets/images/empty_study_planner_1797940230707.jpg';
+import PROMO_BOOKS_IMG from '../assets/images/promo_recommendation_books_1797940230552.jpg';
 
 const DEFAULT_LEGEND_SUBJECTS = [
   { name: 'Mathematics', color: '#2589FF', value: 0 },

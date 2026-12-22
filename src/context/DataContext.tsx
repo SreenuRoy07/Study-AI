@@ -141,6 +141,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   materialsRef.current = materials;
   const topicMasteryRef = useRef<TopicMastery[]>([]);
   topicMasteryRef.current = topicMastery;
+  const topicWriteQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
   const activeUploadHandlesRef = useRef<
     Map<string, { abort: AbortController; storageTask: UploadTask | null; sig: string }>
   >(new Map());
@@ -1042,37 +1043,36 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
       const ref = doc(db, 'users', uid, 'topicMastery', docId);
       const path = `users/${uid}/topicMastery/${docId}`;
+      const payload = {
+        ownerId: uid,
+        subject: params.subject.slice(0, 80),
+        topic: params.topic.slice(0, 140),
+        quizAttempts,
+        quizCorrect,
+        quizTotal,
+        flashcardReviews,
+        flashcardScoreSum,
+        masteryScore,
+        isWeak,
+        updatedAt: serverTimestamp(),
+      };
+
+      // Queue per docId + merge setDoc avoids NOT_FOUND and out-of-order overwrites
+      const prev = topicWriteQueuesRef.current.get(docId) ?? Promise.resolve();
+      const next = prev
+        .catch(() => {})
+        .then(async () => {
+          await setDoc(ref, payload, { merge: true });
+        });
+      topicWriteQueuesRef.current.set(docId, next);
       try {
-        if (existing) {
-          await updateDoc(ref, {
-            subject: params.subject.slice(0, 80),
-            topic: params.topic.slice(0, 140),
-            quizAttempts,
-            quizCorrect,
-            quizTotal,
-            flashcardReviews,
-            flashcardScoreSum,
-            masteryScore,
-            isWeak,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          await setDoc(ref, {
-            ownerId: uid,
-            subject: params.subject.slice(0, 80),
-            topic: params.topic.slice(0, 140),
-            quizAttempts,
-            quizCorrect,
-            quizTotal,
-            flashcardReviews,
-            flashcardScoreSum,
-            masteryScore,
-            isWeak,
-            updatedAt: serverTimestamp(),
-          });
-        }
+        await next;
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, path);
+      } finally {
+        if (topicWriteQueuesRef.current.get(docId) === next) {
+          topicWriteQueuesRef.current.delete(docId);
+        }
       }
     },
     [canWrite, uid]

@@ -46,18 +46,17 @@ app.use((req, res, next) => {
     if (!jsonStr || jsonStr.length < 2048) {
       return origJson(body);
     }
-    zlib.gzip(Buffer.from(jsonStr), (err, compressed) => {
-      if (err || res.headersSent) {
-        if (!res.headersSent) origJson(body);
-        return;
-      }
+    try {
+      const compressed = zlib.gzipSync(Buffer.from(jsonStr));
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Content-Encoding', 'gzip');
       res.setHeader('Vary', 'Accept-Encoding');
       res.setHeader('Content-Length', String(compressed.length));
       res.end(compressed);
-    });
-    return res;
+      return res;
+    } catch {
+      return origJson(body);
+    }
   }) as express.Response['json'];
   next();
 });

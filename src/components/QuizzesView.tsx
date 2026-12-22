@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -110,6 +110,9 @@ export function QuizzesView({ isActive = true, onCloseSection, registerGuard }: 
     return () => window.removeEventListener('keydown', handleKey);
   }, [confirmSubmit]);
 
+  // Always invoke the latest submitExam closure when the countdown expires
+  const submitExamRef = useRef<() => Promise<void>>(async () => {});
+
   // Countdown timer during active exam (pauses if view is hidden)
   useEffect(() => {
     if (!isActive || !activeQuizId || resultQuiz || secondsLeft <= 0) return;
@@ -117,7 +120,7 @@ export function QuizzesView({ isActive = true, onCloseSection, registerGuard }: 
       setSecondsLeft((s) => {
         if (s <= 1) {
           clearInterval(t);
-          void submitExam();
+          void submitExamRef.current();
           return 0;
         }
         return s - 1;
@@ -155,14 +158,14 @@ export function QuizzesView({ isActive = true, onCloseSection, registerGuard }: 
         context = sampleContext(context, 12000);
       }
 
+      if (context.length < 10) {
+        throw new Error('Select an uploaded material or describe a topic to generate a quiz.');
+      }
+
       if (targetWeakOnly && weakTopics.length > 0) {
         const weakNames = weakTopics.map((w) => w.topic);
         context = `Focus strictly on weak topics: ${weakNames.join(', ')}.\n\n${context}`;
         quizTitle = 'Weak Topics Targeted Quiz';
-      }
-
-      if (context.length < 10) {
-        throw new Error('Select an uploaded material or describe a topic to generate a quiz.');
       }
 
       const res = await generateQuizApi(
@@ -322,6 +325,7 @@ export function QuizzesView({ isActive = true, onCloseSection, registerGuard }: 
       setEvaluating(false);
     }
   };
+  submitExamRef.current = submitExam;
 
   const formatTimer = (sec: number) => {
     const m = Math.floor(sec / 60);
