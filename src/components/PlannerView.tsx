@@ -136,6 +136,9 @@ export function PlannerView({ registerGuard }: PlannerViewProps) {
     aiAbortRef.current?.abort();
     aiAbortRef.current = new AbortController();
     try {
+      if (examDate && examDate < today) {
+        throw new Error('Please choose an exam date that is today or in the future.');
+      }
       const subjects = planSubjects
         .split(',')
         .map((s) => s.trim())
@@ -215,11 +218,15 @@ export function PlannerView({ registerGuard }: PlannerViewProps) {
       if (!topics.length) {
         throw new Error('Enter comma-separated chapters/topics or upload materials for this subject.');
       }
+      const masteredTopics = topicMastery
+        .filter((t) => !t.isWeak && t.masteryScore >= 75)
+        .map((t) => t.topic);
       const res = await generateLearningPathApi(
         {
           subject: lpSubject,
           topics: [...new Set(topics)].slice(0, 20),
           weakTopics: topicMastery.filter((t) => t.isWeak).map((w) => w.topic),
+          masteredTopics,
         },
         aiAbortRef.current.signal
       );
@@ -514,7 +521,7 @@ export function PlannerView({ registerGuard }: PlannerViewProps) {
       {/* AI Plan Modal */}
       {aiModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
           onClick={() => {
             if (!busy) setAiModal(false);
           }}
@@ -522,7 +529,7 @@ export function PlannerView({ registerGuard }: PlannerViewProps) {
           aria-modal="true"
         >
           <div
-            className="max-w-md w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4"
+            className="max-w-md w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 animate-modal-panel"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -616,7 +623,7 @@ export function PlannerView({ registerGuard }: PlannerViewProps) {
       {/* Manual Add Modal */}
       {addModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
           onClick={requestCloseAddModal}
           role="dialog"
           aria-modal="true"
@@ -624,7 +631,7 @@ export function PlannerView({ registerGuard }: PlannerViewProps) {
           <form
             onSubmit={handleAddManual}
             onClick={(e) => e.stopPropagation()}
-            className="max-w-sm w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-3"
+            className="max-w-sm w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-3 animate-modal-panel"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">

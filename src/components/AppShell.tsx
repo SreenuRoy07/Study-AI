@@ -34,7 +34,6 @@ interface AppShellProps {
   active: NavSection;
   onNavigate: (section: NavSection, subTab?: string) => void;
   canGoBack: boolean;
-  previousLabel?: string;
   onBack: () => void;
   globalSearch: string;
   onGlobalSearchChange: (val: string) => void;
@@ -60,7 +59,6 @@ export function AppShell({
   active,
   onNavigate,
   canGoBack,
-  previousLabel,
   onBack,
   globalSearch,
   onGlobalSearchChange,
@@ -176,13 +174,19 @@ export function AppShell({
             <button
               key={item.id}
               onClick={() => handleNav(item.id)}
-              className={`w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-[13.5px] font-medium transition-all duration-150 whitespace-nowrap cursor-pointer ${
+              className={`group w-full flex items-center gap-3 px-4 py-2.5 rounded-xl text-[13.5px] font-medium transition-all duration-200 whitespace-nowrap cursor-pointer btn-press ${
                 isActive
                   ? 'bg-gradient-to-r from-[#3D5AFE] to-[#6B4EFF] text-white shadow-lg shadow-indigo-600/35'
                   : 'text-[#C8D0F0] hover:bg-white/[0.08] hover:text-white'
               }`}
             >
-              <Icon className={`w-[18px] h-[18px] shrink-0 ${isActive ? 'text-white' : 'text-[#9BA6D4]'}`} />
+              <Icon
+                className={`w-[18px] h-[18px] shrink-0 transition-transform duration-150 ${
+                  isActive
+                    ? 'text-white'
+                    : 'text-[#9BA6D4] group-hover:text-white group-hover:scale-105'
+                }`}
+              />
               <span className="truncate">{item.label}</span>
             </button>
           );
@@ -224,10 +228,10 @@ export function AppShell({
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
             onClick={() => setMobileOpen(false)}
           />
-          <aside className="relative w-[264px] max-w-[82vw] h-full shadow-2xl z-10">
+          <aside className="relative w-[264px] max-w-[82vw] h-full shadow-2xl z-10 animate-drawer-enter">
             {sidebarContent}
           </aside>
         </div>
@@ -259,7 +263,7 @@ export function AppShell({
                 className="w-full h-10 pl-10 pr-4 rounded-full bg-white dark:bg-[#131932] border border-indigo-200/70 dark:border-slate-700/80 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400 shadow-sm shadow-indigo-900/[0.03]"
               />
               {searchFocused && globalSearch.trim().length > 0 && (
-                <div className="absolute left-0 right-0 top-12 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-xl p-2 z-50">
+                <div className="absolute left-0 right-0 top-12 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-xl p-2 z-50 animate-dropdown-enter">
                   {searchResults.length === 0 ? (
                     <div className="p-3 text-xs text-slate-500 dark:text-slate-400">
                       No materials match &ldquo;{globalSearch}&rdquo;. Try RAG search inside My Materials.
@@ -333,7 +337,7 @@ export function AppShell({
               </button>
 
               {notifOpen && (
-                <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50">
+                <div className="absolute right-0 mt-2 w-80 max-w-[90vw] rounded-2xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-3 z-50 animate-dropdown-enter">
                   <div className="flex items-center justify-between px-2 pb-2 border-b border-slate-100 dark:border-slate-800">
                     <span className="text-xs font-bold text-slate-900 dark:text-white">
                       Notifications
@@ -412,7 +416,7 @@ export function AppShell({
               </button>
 
               {profileOpen && (
-                <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-2 z-50">
+                <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-2 z-50 animate-dropdown-enter">
                   <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
@@ -493,15 +497,17 @@ export function AppShell({
 
         {/* Active Module Viewport */}
         <main className="flex-1 p-4 sm:p-7 max-w-[1380px] w-full mx-auto">
-          {active !== 'dashboard' && (canGoBack || previousLabel) && (
+          {active !== 'dashboard' && canGoBack && (
             <div className="mb-4">
               <button
                 type="button"
                 onClick={onBack}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-300 hover:text-indigo-700 dark:hover:text-indigo-300 shadow-xs transition cursor-pointer"
+                aria-label="Go back"
+                title="Go back"
+                className="group inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-700/80 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-300 hover:text-indigo-700 dark:hover:text-indigo-300 shadow-xs transition cursor-pointer btn-press"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>{previousLabel ? `Back to ${previousLabel}` : 'Back'}</span>
+                <ArrowLeft className="w-3.5 h-3.5 transition-transform duration-150 group-hover:-translate-x-0.5" />
+                <span>Back</span>
               </button>
             </div>
           )}

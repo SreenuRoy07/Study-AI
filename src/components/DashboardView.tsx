@@ -227,7 +227,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
           </p>
           <button
             onClick={() => onNavigate(materials.length > 0 ? 'studio' : 'materials')}
-            className="mt-6 inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-white text-[#141A33] font-semibold text-sm hover:bg-blue-50 transition shadow-lg shadow-blue-950/20 whitespace-nowrap cursor-pointer"
+            className="mt-6 inline-flex items-center gap-2 px-6 py-2.5 rounded-full bg-white text-[#141A33] font-semibold text-sm hover:bg-blue-50 transition shadow-lg shadow-blue-950/20 whitespace-nowrap cursor-pointer btn-press"
           >
             <span>Start Learning</span>
             <ArrowRight className="w-4 h-4" />
@@ -241,7 +241,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
             alt="Friendly AI tutor robot reading a book"
             referrerPolicy="no-referrer"
             decoding="async"
-            className="h-[225px] w-full object-cover object-center rounded-l-3xl mix-blend-lighten opacity-95"
+            className="h-[225px] w-full object-cover object-center rounded-l-3xl mix-blend-lighten opacity-95 animate-mascot-enter"
             style={{
               maskImage: 'linear-gradient(to right, transparent 0%, black 22%, black 100%)',
               WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 22%, black 100%)',
@@ -253,7 +253,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
       {/* 2. KPI Statistics Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {/* Total Study Hours */}
-        <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] px-5 py-4 flex items-center gap-4">
+        <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] hover:shadow-md hover:shadow-indigo-950/[0.06] px-5 py-4 flex items-center gap-4 animate-card-enter stagger-1 hover-lift">
           <div className="w-14 h-14 rounded-full bg-blue-50 dark:bg-blue-500/15 flex items-center justify-center shrink-0">
             <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#2563EB] flex items-center justify-center text-white shadow-md shadow-blue-500/25">
               <Clock className="w-4 h-4" />
@@ -273,7 +273,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
         </div>
 
         {/* Completed Quizzes */}
-        <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] px-5 py-4 flex items-center gap-4">
+        <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] hover:shadow-md hover:shadow-indigo-950/[0.06] px-5 py-4 flex items-center gap-4 animate-card-enter stagger-2 hover-lift">
           <div className="w-14 h-14 rounded-full bg-emerald-50 dark:bg-emerald-500/15 flex items-center justify-center shrink-0">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#34D399] to-[#10B981] flex items-center justify-center text-white shadow-md shadow-emerald-500/25">
               <Check className="w-5 h-5 stroke-[2.8]" />
@@ -293,7 +293,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
         </div>
 
         {/* Learning Streak */}
-        <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] px-5 py-4 flex items-center gap-4">
+        <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] hover:shadow-md hover:shadow-indigo-950/[0.06] px-5 py-4 flex items-center gap-4 animate-card-enter stagger-3 hover-lift">
           <div className="w-14 h-14 rounded-full bg-orange-50 dark:bg-orange-500/15 flex items-center justify-center shrink-0">
             <div className="w-9 h-9 rounded-full bg-gradient-to-br from-[#FB923C] to-[#F97316] flex items-center justify-center text-white shadow-md shadow-orange-500/25">
               <Flame className="w-5 h-5" />
@@ -313,7 +313,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
         </div>
 
         {/* Overall Progress */}
-        <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] px-5 py-4 flex items-center gap-4">
+        <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] hover:shadow-md hover:shadow-indigo-950/[0.06] px-5 py-4 flex items-center gap-4 animate-card-enter stagger-4 hover-lift">
           <div className="relative w-14 h-14 flex items-center justify-center shrink-0">
             <svg className="w-14 h-14 -rotate-90" viewBox="0 0 56 56">
               <circle
@@ -335,6 +335,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                 strokeLinecap="round"
                 strokeDasharray={ringCircumference}
                 strokeDashoffset={ringOffset}
+                className="transition-[stroke-dashoffset] duration-500 ease-out"
               />
               <defs>
                 <linearGradient id="progressGrad" x1="0" y1="0" x2="1" y2="1">
@@ -364,7 +365,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
       {/* 3. Middle 3-Column Bento Grid */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Subject-wise Performance */}
-        <div className="lg:col-span-4 xl:col-span-4 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col">
+        <div className="lg:col-span-4 xl:col-span-4 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col animate-card-enter stagger-3">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
               <BarChart3 className="w-[18px] h-[18px] text-[#2563EB]" />
@@ -439,7 +440,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
         </div>
 
         {/* Weak Topics */}
-        <div className="lg:col-span-4 xl:col-span-4 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col">
+        <div className="lg:col-span-4 xl:col-span-4 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col animate-card-enter stagger-4">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-[18px] h-[18px] text-rose-500" />
@@ -500,7 +501,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
         </div>
 
         {/* Upcoming Study Sessions */}
-        <div className="lg:col-span-4 xl:col-span-4 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col">
+        <div className="lg:col-span-4 xl:col-span-4 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col animate-card-enter stagger-5">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
               <CalendarDays className="w-[18px] h-[18px] text-[#4F46E5]" />
@@ -569,7 +570,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
       {/* 4. Bottom 3-Column Bento Grid */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Recent Study Materials */}
-        <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col">
+        <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col animate-card-enter stagger-4">
           <div className="flex items-center justify-between gap-2 mb-3">
             <div className="flex items-center gap-2">
               <FolderOpen className="w-[18px] h-[18px] text-amber-500" />
@@ -632,7 +633,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
         </div>
 
         {/* Quick Actions (2x3 Pastel Tiles matching reference) */}
-        <div className="lg:col-span-4 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col">
+        <div className="lg:col-span-4 rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/75 dark:border-slate-800/80 shadow-sm shadow-indigo-950/[0.03] p-5 flex flex-col animate-card-enter stagger-5">
           <div className="flex items-center gap-2 mb-3.5">
             <Zap className="w-[18px] h-[18px] text-amber-500 fill-amber-400" />
             <h2 className="text-[15.5px] font-bold text-[#141A33] dark:text-white">
@@ -690,7 +691,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
                 <button
                   key={tile.label}
                   onClick={tile.action}
-                  className={`${tile.bg} rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-2 transition cursor-pointer`}
+                  className={`${tile.bg} rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-2 transition cursor-pointer hover-lift btn-press`}
                 >
                   <div className={`w-8 h-8 rounded-xl ${tile.iconBg} text-white flex items-center justify-center shadow-sm`}>
                     <Icon className="w-4 h-4" />
@@ -705,7 +706,7 @@ export function DashboardView({ onNavigate }: DashboardViewProps) {
         </div>
 
         {/* Personalized Recommendation Card */}
-        <div className="lg:col-span-3 rounded-2xl bg-gradient-to-br from-[#ECE9FF] via-[#E5E0FF] to-[#D6CEFF] dark:from-[#261E5A] dark:via-[#2E2569] dark:to-[#1E1947] border border-indigo-200/70 dark:border-indigo-500/30 p-5 relative overflow-hidden flex flex-col justify-between min-h-[210px]">
+        <div className="lg:col-span-3 rounded-2xl bg-gradient-to-br from-[#ECE9FF] via-[#E5E0FF] to-[#D6CEFF] dark:from-[#261E5A] dark:via-[#2E2569] dark:to-[#1E1947] border border-indigo-200/70 dark:border-indigo-500/30 p-5 relative overflow-hidden flex flex-col justify-between min-h-[210px] animate-card-enter stagger-6 hover-lift">
           <div className="relative z-10 max-w-[190px]">
             <div className="flex items-center gap-1.5 text-[#141A33] dark:text-white font-bold text-[14.5px]">
               <Lightbulb className="w-4 h-4 text-amber-500 fill-amber-400 shrink-0" />

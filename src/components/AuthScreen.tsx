@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   BookOpen,
   Brain,
@@ -342,17 +343,21 @@ export function AuthScreen() {
             </form>
 
             {mode === 'reset' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setError('');
-                  setNotice('');
-                }}
-                className="mt-4 w-full text-center text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-              >
-                Back to Sign In
-              </button>
+              <div className="mt-4 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setError('');
+                    setNotice('');
+                  }}
+                  aria-label="Go back"
+                  className="group inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-300 hover:text-indigo-700 dark:hover:text-indigo-300 transition cursor-pointer btn-press"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5 transition-transform duration-150 group-hover:-translate-x-0.5" />
+                  <span>Back</span>
+                </button>
+              </div>
             )}
 
             <p className="mt-5 text-[11.5px] text-slate-400 dark:text-slate-500 flex items-center justify-center gap-1.5">

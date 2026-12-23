@@ -8,12 +8,15 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Download,
   FileSpreadsheet,
   HelpCircle,
   Loader2,
   Mic,
   MicOff,
   Network,
+  Printer,
   RefreshCw,
   Save,
   Send,
@@ -77,7 +80,11 @@ export function AIStudioView({
   registerGuard,
 }: AIStudioViewProps) {
   const { profile, addStudyMinutes } = useAuth();
-  const { materials, artifacts, loadMaterialChunks, saveArtifact, deleteArtifact } = useData();
+  const { materials, artifacts, topicMastery, loadMaterialChunks, saveArtifact, deleteArtifact } = useData();
+  const weakTopicNames = useMemo(
+    () => topicMastery.filter((t) => t.isWeak).map((t) => t.topic).slice(0, 8),
+    [topicMastery]
+  );
 
   const validTabs: StudioTab[] = ['tutor', 'summarizer', 'notes', 'mindmap', 'questions', 'feynman'];
   const [tab, setTab] = useState<StudioTab>(
@@ -87,6 +94,7 @@ export function AIStudioView({
   const [selectedChapter, setSelectedChapter] = useState<string>('');
   const [customContext, setCustomContext] = useState('');
   const [busy, setBusy] = useState(false);
+  const [busyStage, setBusyStage] = useState('');
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
 
@@ -117,15 +125,20 @@ export function AIStudioView({
     overview: string;
     keyPoints: string[];
     definitions: Array<{ term: string; definition: string }>;
+    conclusions?: string[];
     revisionNotes: string[];
     examTips: string[];
+    missingFromSource?: string[];
   } | null>(null);
 
-  // Notes state
-  const [noteStyle, setNoteStyle] = useState<'structured' | 'detailed' | 'revision' | 'exam_prep'>('structured');
+  // Notes state (3 professional academic modes)
+  const [noteStyle, setNoteStyle] = useState<'comprehensive' | 'exam_oriented' | 'quick_revision'>('comprehensive');
+  const [noteLevel, setNoteLevel] = useState<'beginner' | 'intermediate' | 'advanced'>('intermediate');
   const [notesText, setNotesText] = useState('');
   const [notesSavedSnapshot, setNotesSavedSnapshot] = useState('');
   const [notesTitle, setNotesTitle] = useState('');
+  const [notesCopied, setNotesCopied] = useState(false);
+  const [notesStatus, setNotesStatus] = useState('');
   const [confirmClearNotes, setConfirmClearNotes] = useState(false);
 
   // Artifact preview modal
@@ -153,6 +166,7 @@ export function AIStudioView({
     summary: string;
     repeatedTopics: Array<{ topic: string; frequency: string; priority: string; pattern: string }>;
     questionPatterns: string[];
+    inferredPredictions?: string[];
     revisionChecklist: string[];
   } | null>(null);
 
@@ -210,6 +224,14 @@ export function AIStudioView({
     return () => {
       stopPlayback();
       abortRef.current?.abort();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stream.getTracks().forEach((t) => t.stop());
+          mediaRecorderRef.current.stop();
+        } catch {
+          // Ignore teardown errors
+        }
+      }
     };
   }, []);
 
@@ -218,27 +240,32 @@ export function AIStudioView({
     [materials, selectedMaterialId]
   );
 
-  const resolveContext = async (): Promise<{ title: string; text: string; subject: string }> => {
+  const resolveContext = async (maxChars = 20000): Promise<{ title: string; text: string; subject: string }> => {
     if (selectedMaterial) {
       const allChunks = await loadMaterialChunks(selectedMaterial.id);
       const filteredChunks = selectedChapter
         ? allChunks.filter((c) => c.chapter === selectedChapter)
         : allChunks;
       const chunksToUse = filteredChunks.length > 0 ? filteredChunks : allChunks;
-      const joined = chunksToUse.map((c) => `[p.${c.pageNumber ?? 1}] ${c.text}`).join('\n\n');
+      const joined = chunksToUse
+        .map((c) => {
+          const ch = c.chapter && c.chapter !== 'Section 1' ? ` | ${c.chapter}` : '';
+          return `[p.${c.pageNumber ?? 1}${ch}] ${c.text}`;
+        })
+        .join('\n\n');
       const raw = joined || selectedMaterial.excerpt || '';
       return {
         title: selectedChapter
           ? `${selectedMaterial.title} — ${selectedChapter}`
           : selectedMaterial.title,
         subject: selectedMaterial.subject,
-        text: selectedChapter ? raw.slice(0, 20000) : sampleContext(raw, 16000),
+        text: selectedChapter ? raw.slice(0, maxChars) : sampleContext(raw, maxChars),
       };
     }
     return {
       title: 'Study Notes',
       subject: 'General',
-      text: sampleContext(customContext.trim(), 16000),
+      text: sampleContext(customContext.trim(), maxChars),
     };
   };
 
@@ -298,7 +325,7 @@ export function AIStudioView({
     };
     const botId = `a_${Date.now()}`;
     const botMsg: ChatMsg = { id: botId, role: 'assistant', text: '', sources: [] };
-    const priorHistory = messages.slice(-4).map((m) => ({ role: m.role, text: m.text.slice(0, 1200) }));
+    const priorHistory = messages.slice(-6).map((m) => ({ role: m.role, text: m.text.slice(0, 1200) }));
 
     setMessages((prev) => [...prev, userMsg, botMsg]);
     setStreaming(true);
@@ -340,6 +367,8 @@ export function AIStudioView({
           level: tutorLevel,
           style: tutorStyle,
           language,
+          weakTopics: weakTopicNames,
+          learningGoal: profile?.studyGoal,
         },
         {
           onSources: (sources) => {
@@ -460,13 +489,15 @@ export function AIStudioView({
     setError('');
     setSavedNotice('');
     setBusy(true);
+    setBusyStage('Loading source material…');
     abortRef.current?.abort();
     abortRef.current = new AbortController();
     try {
-      const ctx = await resolveContext();
+      const ctx = await resolveContext(16000);
       if (ctx.text.length < 15) {
         throw new Error('Select an uploaded material or paste at least a short paragraph of study notes.');
       }
+      setBusyStage('Synthesizing structured summary…');
       const data = await generateSummary(
         {
           title: ctx.title,
@@ -474,6 +505,7 @@ export function AIStudioView({
           summaryType,
           difficulty: summaryDiff,
           length: summaryLength,
+          weakTopics: weakTopicNames,
           forceRegenerate,
         },
         abortRef.current.signal
@@ -486,6 +518,7 @@ export function AIStudioView({
       }
     } finally {
       setBusy(false);
+      setBusyStage('');
     }
   };
 
@@ -493,40 +526,102 @@ export function AIStudioView({
     if (busy) return;
     setError('');
     setSavedNotice('');
+    setNotesStatus('');
     setBusy(true);
+    setBusyStage('Loading source material…');
     try {
-      const ctx = await resolveContext();
+      const maxChars = noteStyle === 'comprehensive' ? 24000 : noteStyle === 'exam_oriented' ? 20000 : 16000;
+      const ctx = await resolveContext(maxChars);
       if (ctx.text.length < 15) {
         throw new Error('Select an uploaded material or paste study text first.');
       }
-      setNotesTitle(`${ctx.title} — ${noteStyle.replace('_', ' ')} notes`);
+      const modeLabel =
+        noteStyle === 'exam_oriented'
+          ? 'Exam-Oriented Notes'
+          : noteStyle === 'quick_revision'
+          ? 'Quick Revision Notes'
+          : 'Comprehensive Notes';
+      setNotesTitle(`${ctx.title} — ${modeLabel}`);
       setNotesText('');
       setNotesSavedSnapshot('');
+      setBusyStage('Streaming academic notes…');
       abortRef.current?.abort();
       abortRef.current = new AbortController();
 
       let acc = '';
       await streamNotes(
-        { title: ctx.title, context: ctx.text, noteStyle, forceRegenerate },
+        {
+          title: ctx.title,
+          context: ctx.text,
+          noteStyle,
+          learningLevel: noteLevel,
+          weakTopics: weakTopicNames,
+          chapterLabel: selectedChapter || undefined,
+          forceRegenerate,
+        },
         {
           onDelta: (delta) => {
             acc += delta;
             setNotesText(acc);
           },
-          onDone: () => {
+          onDone: (meta) => {
             setNotesSavedSnapshot(acc);
+            setNotesStatus(
+              meta?.cached
+                ? 'Loaded from cache'
+                : meta?.incomplete
+                ? 'Stream ended early — partial notes preserved (click Regenerate to retry)'
+                : 'Notes complete'
+            );
             void addStudyMinutes(3);
           },
         },
         abortRef.current.signal
       );
     } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
+      if ((err as Error).name === 'AbortError') {
+        setNotesStatus('Generation stopped — partial notes preserved');
+      } else {
         setError(err instanceof Error ? err.message : 'Note generation failed.');
       }
     } finally {
       setBusy(false);
+      setBusyStage('');
     }
+  };
+
+  const handleCopyNotes = async () => {
+    if (!notesText.trim()) return;
+    try {
+      await navigator.clipboard.writeText(notesText);
+      setNotesCopied(true);
+      setTimeout(() => setNotesCopied(false), 2000);
+    } catch {
+      setError('Could not copy to clipboard in this browser.');
+    }
+  };
+
+  const handleDownloadNotes = () => {
+    if (!notesText.trim()) return;
+    const safeName = (notesTitle || 'StudyAI-Notes')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 60);
+    const blob = new Blob([notesText], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName || 'studyai-notes'}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setSavedNotice('Downloaded notes as Markdown (.md).');
+  };
+
+  const handlePrintNotes = () => {
+    window.print();
   };
 
   const runMindMap = async () => {
@@ -534,13 +629,15 @@ export function AIStudioView({
     setError('');
     setSavedNotice('');
     setBusy(true);
+    setBusyStage('Loading source material…');
     abortRef.current?.abort();
     abortRef.current = new AbortController();
     try {
-      const ctx = await resolveContext();
+      const ctx = await resolveContext(14000);
       if (ctx.text.length < 15) {
         throw new Error('Select an uploaded material or paste content to generate a mind map.');
       }
+      setBusyStage('Organizing concept hierarchy…');
       const data = await generateMindMap(
         { title: ctx.title, context: ctx.text },
         abortRef.current.signal
@@ -557,6 +654,7 @@ export function AIStudioView({
       }
     } finally {
       setBusy(false);
+      setBusyStage('');
     }
   };
 
@@ -565,14 +663,16 @@ export function AIStudioView({
     setError('');
     setSavedNotice('');
     setBusy(true);
+    setBusyStage('Loading source material…');
     abortRef.current?.abort();
     abortRef.current = new AbortController();
     try {
-      const ctx = await resolveContext();
+      const ctx = await resolveContext(18000);
       if (ctx.text.length < 20) {
         throw new Error('Select a material or paste text first.');
       }
       if (qMode === 'questions') {
+        setBusyStage('Crafting exam-style questions…');
         const res = await generateImportantQuestions(
           {
             title: ctx.title,
@@ -584,6 +684,7 @@ export function AIStudioView({
         setGeneratedQuestions(res.questions);
         setRevealedAns({});
       } else {
+        setBusyStage('Analyzing paper structure & observed patterns…');
         const res = await analyzeExamPaper(
           { title: ctx.title, context: ctx.text },
           abortRef.current.signal
@@ -596,6 +697,7 @@ export function AIStudioView({
       }
     } finally {
       setBusy(false);
+      setBusyStage('');
     }
   };
 
@@ -604,10 +706,11 @@ export function AIStudioView({
     setError('');
     setSavedNotice('');
     setBusy(true);
+    setBusyStage('Evaluating your explanation…');
     abortRef.current?.abort();
     abortRef.current = new AbortController();
     try {
-      const ctx = await resolveContext();
+      const ctx = await resolveContext(8000);
       const res = await evaluateFeynman(
         {
           topic: feynmanTopic.trim(),
@@ -624,6 +727,7 @@ export function AIStudioView({
       }
     } finally {
       setBusy(false);
+      setBusyStage('');
     }
   };
 
@@ -750,10 +854,14 @@ export function AIStudioView({
       )}
 
       {busy && tab !== 'tutor' && (
-        <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-between gap-3 text-xs text-indigo-800 dark:text-indigo-200">
-          <span className="inline-flex items-center gap-2 font-medium">
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-            Generating response…
+        <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200/80 dark:border-indigo-500/30 flex items-center justify-between gap-3 text-xs text-indigo-800 dark:text-indigo-200 animate-section-fade">
+          <span className="inline-flex items-center gap-2.5 font-medium">
+            <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400" aria-hidden="true">
+              <span className="ai-thinking-dot" />
+              <span className="ai-thinking-dot" />
+              <span className="ai-thinking-dot" />
+            </span>
+            {busyStage || 'Generating response…'}
           </span>
           <button
             type="button"
@@ -768,14 +876,31 @@ export function AIStudioView({
       {error && (
         <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
           <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError('')}
-            aria-label="Dismiss error"
-            className="p-1 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {tab !== 'tutor' && !busy && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (tab === 'summarizer') void runSummarizer(false);
+                  else if (tab === 'notes') void runNotes(false);
+                  else if (tab === 'mindmap') void runMindMap();
+                  else if (tab === 'questions') void runQuestionsOrPaper();
+                  else if (tab === 'feynman') void runFeynman();
+                }}
+                className="px-2.5 py-1 rounded-lg border border-rose-300 dark:border-rose-500/40 bg-white dark:bg-[#131932] text-rose-700 dark:text-rose-200 font-semibold hover:bg-rose-100/60 cursor-pointer"
+              >
+                Retry
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setError('')}
+              aria-label="Dismiss error"
+              className="p-1 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
       {savedNotice && (
@@ -934,9 +1059,18 @@ export function AIStudioView({
                     ) : (
                       <div>
                         <div className="prose prose-sm dark:prose-invert max-w-none">
-                          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                            {m.text || (streaming ? 'Thinking...' : '')}
-                          </ReactMarkdown>
+                          {m.text ? (
+                            <ReactMarkdown remarkPlugins={[remarkGfm]}>{m.text}</ReactMarkdown>
+                          ) : streaming ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 py-1 text-indigo-600 dark:text-indigo-400"
+                              aria-label="AI Tutor is thinking"
+                            >
+                              <span className="ai-thinking-dot" />
+                              <span className="ai-thinking-dot" />
+                              <span className="ai-thinking-dot" />
+                            </span>
+                          ) : null}
                         </div>
                         {m.sources && m.sources.length > 0 && (
                           <div className="mt-3 pt-2.5 border-t border-slate-200/80 dark:border-slate-800">
@@ -956,18 +1090,29 @@ export function AIStudioView({
                           </div>
                         )}
                         {m.text && (
-                          <div className="mt-2.5 flex items-center gap-2">
+                          <div className="mt-2.5 flex items-center gap-2.5">
                             {speakingMsgId === m.id ? (
-                              <button
-                                onClick={stopPlayback}
-                                className="text-[11px] font-semibold text-rose-600 inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Square className="w-3 h-3 fill-current" /> Stop
-                              </button>
+                              <>
+                                <button
+                                  onClick={stopPlayback}
+                                  className="text-[11px] font-semibold text-rose-600 inline-flex items-center gap-1 cursor-pointer btn-press"
+                                >
+                                  <Square className="w-3 h-3 fill-current" /> Stop
+                                </button>
+                                <span
+                                  className="inline-flex items-center gap-0.5 text-indigo-500 dark:text-indigo-400"
+                                  aria-label="Speaking audio"
+                                >
+                                  <span className="voice-wave-bar" />
+                                  <span className="voice-wave-bar" />
+                                  <span className="voice-wave-bar" />
+                                  <span className="voice-wave-bar" />
+                                </span>
+                              </>
                             ) : (
                               <button
                                 onClick={() => void speakMessage(m.id, m.text)}
-                                className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1 cursor-pointer"
+                                className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1 cursor-pointer btn-press"
                               >
                                 <Volume2 className="w-3.5 h-3.5" /> Play Voice
                               </button>
@@ -999,25 +1144,33 @@ export function AIStudioView({
 
           {/* Composer */}
           <div className="p-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => void toggleRecording()}
-              disabled={transcribing || streaming}
-              aria-label={recording ? 'Stop recording' : 'Start voice question'}
-              className={`h-11 w-11 rounded-xl flex items-center justify-center shrink-0 transition cursor-pointer ${
-                recording
-                  ? 'bg-rose-600 text-white animate-pulse shadow-lg shadow-rose-500/30'
-                  : 'bg-indigo-50 dark:bg-indigo-500/20 text-[#4F46E5] dark:text-indigo-300 hover:bg-indigo-100'
-              }`}
-            >
-              {transcribing ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
-              ) : recording ? (
-                <MicOff className="w-5 h-5" />
-              ) : (
-                <Mic className="w-5 h-5" />
+            <div className="relative shrink-0">
+              {recording && (
+                <span
+                  className="absolute inset-0 rounded-xl bg-rose-500/40 animate-listen-ring pointer-events-none"
+                  aria-hidden="true"
+                />
               )}
-            </button>
+              <button
+                type="button"
+                onClick={() => void toggleRecording()}
+                disabled={transcribing || streaming}
+                aria-label={recording ? 'Stop recording' : 'Start voice question'}
+                className={`relative h-11 w-11 rounded-xl flex items-center justify-center transition-all duration-200 cursor-pointer btn-press ${
+                  recording
+                    ? 'bg-rose-600 text-white shadow-lg shadow-rose-500/30'
+                    : 'bg-indigo-50 dark:bg-indigo-500/20 text-[#4F46E5] dark:text-indigo-300 hover:bg-indigo-100'
+                }`}
+              >
+                {transcribing ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : recording ? (
+                  <MicOff className="w-5 h-5" />
+                ) : (
+                  <Mic className="w-5 h-5" />
+                )}
+              </button>
+            </div>
             <input
               type="text"
               value={tutorInput}
@@ -1103,7 +1256,7 @@ export function AIStudioView({
           </div>
 
           {summaryResult && (
-            <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-6 space-y-5">
+            <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-6 space-y-5 animate-section-fade">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h2 className="text-xl font-bold text-[#141A33] dark:text-white">
@@ -1186,81 +1339,172 @@ export function AIStudioView({
                   </ul>
                 </div>
               </div>
+              {summaryResult.conclusions && summaryResult.conclusions.length > 0 && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <h3 className="text-xs font-bold text-slate-800 dark:text-white mb-2">
+                    Key Conclusions
+                  </h3>
+                  <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 list-disc pl-5">
+                    {summaryResult.conclusions.map((c, i) => (
+                      <li key={i}>{c}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {summaryResult.missingFromSource && summaryResult.missingFromSource.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-200">
+                  <strong>Not covered in source:</strong> {summaryResult.missingFromSource.join(' · ')}
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* TAB 3: NOTES GENERATOR */}
+      {/* TAB 3: PROFESSIONAL ACADEMIC NOTES GENERATOR */}
       {tab === 'notes' && (
         <div className="space-y-4">
-          <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-5 flex flex-wrap items-center gap-3">
-            <select
-              value={noteStyle}
-              onChange={(e) => setNoteStyle(e.target.value as typeof noteStyle)}
-              className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#0F152B] border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-            >
-              <option value="structured">Structured Notes</option>
-              <option value="detailed">Detailed Notes</option>
-              <option value="revision">Short Revision Notes</option>
-              <option value="exam_prep">Exam Preparation Notes</option>
-            </select>
-            <button
-              onClick={() => void runNotes(false)}
-              disabled={busy}
-              className="h-10 px-5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#6D4AFF] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer"
-            >
-              {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}
-              Generate Notes
-            </button>
-            {notesText && (
-              <>
+          <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-5 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  {
+                    id: 'comprehensive',
+                    label: 'Comprehensive Notes',
+                    desc: 'Full chapter coverage with definitions, tables, examples & exam Qs',
+                  },
+                  {
+                    id: 'exam_oriented',
+                    label: 'Exam-Oriented Notes',
+                    desc: 'High-yield topics, key definitions & structured practice answers',
+                  },
+                  {
+                    id: 'quick_revision',
+                    label: 'Quick Revision Notes',
+                    desc: 'Ultra-scannable bullets, formulas & rapid recall check',
+                  },
+                ] as const
+              ).map((m) => (
                 <button
+                  key={m.id}
                   type="button"
-                  onClick={() => void runNotes(true)}
-                  disabled={busy}
-                  className="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => setNoteStyle(m.id)}
+                  className={`flex-1 min-w-[190px] text-left p-3 rounded-xl border transition cursor-pointer ${
+                    noteStyle === m.id
+                      ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-500/15'
+                      : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-[#0F152B]'
+                  }`}
                 >
-                  <RefreshCw className="w-3.5 h-3.5" /> Regenerate
+                  <div className={`text-xs font-bold ${noteStyle === m.id ? 'text-indigo-700 dark:text-indigo-300' : 'text-slate-900 dark:text-white'}`}>
+                    {m.label}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    {m.desc}
+                  </div>
                 </button>
-                <button
-                  onClick={() => void handleSaveArtifact('notes', notesTitle || 'Study Notes', notesText)}
-                  className="h-10 px-4 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" /> Save Notes
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isNotesDirty) setConfirmClearNotes(true);
-                    else {
-                      setNotesText('');
-                      setNotesSavedSnapshot('');
-                    }
-                  }}
-                  aria-label="Close notes editor"
-                  className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" /> Close Notes
-                </button>
-              </>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <select
+                value={noteLevel}
+                onChange={(e) => setNoteLevel(e.target.value as typeof noteLevel)}
+                aria-label="Academic level"
+                className="h-10 px-3 rounded-xl bg-slate-50 dark:bg-[#0F152B] border border-slate-200 dark:border-slate-700 text-xs font-semibold"
+              >
+                <option value="beginner">Beginner Level</option>
+                <option value="intermediate">Intermediate Level</option>
+                <option value="advanced">Advanced Level</option>
+              </select>
+              <button
+                onClick={() => void runNotes(false)}
+                disabled={busy}
+                className="h-10 px-5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#6D4AFF] text-white text-xs font-semibold inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+              >
+                {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}
+                Generate Notes
+              </button>
+              {notesText && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void runNotes(true)}
+                    disabled={busy}
+                    className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" /> Regenerate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyNotes()}
+                    className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" /> {notesCopied ? 'Copied!' : 'Copy'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadNotes}
+                    className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export .md
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePrintNotes}
+                    className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Print / PDF
+                  </button>
+                  <button
+                    onClick={() => void handleSaveArtifact('notes', notesTitle || 'Study Notes', notesText)}
+                    className="h-10 px-4 rounded-xl bg-emerald-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" /> Save Notes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isNotesDirty) setConfirmClearNotes(true);
+                      else {
+                        setNotesText('');
+                        setNotesSavedSnapshot('');
+                        setNotesStatus('');
+                      }
+                    }}
+                    aria-label="Close notes editor"
+                    className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" /> Close
+                  </button>
+                </>
+              )}
+            </div>
+            {(notesStatus || notesText) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span>{notesTitle}</span>
+                <span>
+                  {notesStatus ? `${notesStatus} · ` : ''}
+                  {notesText.trim() ? `${notesText.trim().split(/\s+/).length} words` : ''}
+                </span>
+              </div>
             )}
           </div>
 
           {notesText && (
-            <div className="grid lg:grid-cols-2 gap-4">
+            <div className="grid lg:grid-cols-2 gap-4 animate-section-fade">
               <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-5">
                 <div className="text-xs font-bold text-slate-500 mb-2">Edit Markdown</div>
                 <textarea
                   value={notesText}
                   onChange={(e) => setNotesText(e.target.value)}
-                  rows={18}
-                  className="w-full p-3 rounded-xl bg-slate-50 dark:bg-[#0F152B] border border-slate-200 dark:border-slate-700 text-xs font-mono focus:outline-none"
+                  rows={22}
+                  className="w-full p-3 rounded-xl bg-slate-50 dark:bg-[#0F152B] border border-slate-200 dark:border-slate-700 text-xs font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
                 />
               </div>
-              <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-5 overflow-y-auto max-h-[460px]">
-                <div className="text-xs font-bold text-slate-500 mb-2">Preview</div>
-                <div className="prose prose-sm dark:prose-invert max-w-none">
+              <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-6 overflow-y-auto max-h-[580px]">
+                <div className="text-xs font-bold text-slate-500 mb-3">Formatted Academic Preview</div>
+                <div className="prose prose-sm dark:prose-invert max-w-none prose-headings:tracking-tight prose-table:text-xs prose-th:bg-slate-50 dark:prose-th:bg-slate-800/60">
                   <ReactMarkdown remarkPlugins={[remarkGfm]}>{notesText}</ReactMarkdown>
                 </div>
               </div>
@@ -1314,15 +1558,7 @@ export function AIStudioView({
           </div>
 
           {mindMap && (
-            <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-6 relative">
-              <button
-                type="button"
-                onClick={() => setMindMap(null)}
-                aria-label="Close mind map view"
-                className="absolute top-4 right-4 p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+            <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-6 animate-section-fade">
               <div className="text-center max-w-xl mx-auto mb-7">
                 <div className="inline-block px-6 py-3 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#6D4AFF] text-white font-bold text-lg shadow-lg shadow-indigo-500/25">
                   {mindMap.centralTopic}
@@ -1439,7 +1675,7 @@ export function AIStudioView({
           </div>
 
           {qMode === 'questions' && generatedQuestions.length > 0 && (
-            <div className="space-y-3">
+            <div className="space-y-3 animate-section-fade">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-slate-600 dark:text-slate-300">
                   Generated Questions ({generatedQuestions.length})
@@ -1484,7 +1720,7 @@ export function AIStudioView({
           )}
 
           {qMode === 'exam_paper' && examAnalysis && (
-            <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-6 space-y-5">
+            <div className="rounded-2xl bg-white dark:bg-[#131932] border border-slate-200/80 dark:border-slate-800 p-6 space-y-5 animate-section-fade">
               <div className="flex items-start justify-between gap-3">
                 <p className="text-sm text-slate-700 dark:text-slate-200">{examAnalysis.summary}</p>
                 <button
@@ -1533,6 +1769,18 @@ export function AIStudioView({
                   </ul>
                 </div>
               </div>
+              {examAnalysis.inferredPredictions && examAnalysis.inferredPredictions.length > 0 && (
+                <div className="p-4 rounded-xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25">
+                  <h4 className="text-xs font-bold text-indigo-700 dark:text-indigo-300 mb-1.5">
+                    Suggested Study Priorities (Inferred, not guaranteed)
+                  </h4>
+                  <ul className="list-disc pl-5 text-xs text-slate-700 dark:text-slate-200 space-y-1">
+                    {examAnalysis.inferredPredictions.map((p, i) => (
+                      <li key={i}>{p}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1580,7 +1828,7 @@ export function AIStudioView({
                 <p className="text-sm">Your conceptual feedback will appear here.</p>
               </div>
             ) : (
-              <div className="space-y-4">
+              <div className="space-y-4 animate-section-fade">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
                     Evaluation Feedback
@@ -1688,13 +1936,13 @@ export function AIStudioView({
       {/* Saved Artifact Preview Modal */}
       {previewArtifact && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
           onClick={() => setPreviewArtifact(null)}
           role="dialog"
           aria-modal="true"
         >
           <div
-            className="max-w-2xl w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 max-h-[85vh] flex flex-col"
+            className="max-w-2xl w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 max-h-[85vh] flex flex-col animate-modal-panel"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800">

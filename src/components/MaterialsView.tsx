@@ -391,7 +391,7 @@ export function MaterialsView({ onNavigate, globalSearch, registerGuard }: Mater
         )}
 
         {ragResults && (
-          <div className="mt-4 space-y-2.5">
+          <div className="mt-4 space-y-2.5 animate-section-fade">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 Search Results ({ragResults.length})
@@ -550,13 +550,13 @@ export function MaterialsView({ onNavigate, globalSearch, registerGuard }: Mater
       {/* Quality Report Modal */}
       {inspectMaterial && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
           onClick={() => setInspectMaterial(null)}
           role="dialog"
           aria-modal="true"
         >
           <div
-            className="max-w-lg w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 max-h-[85vh] overflow-y-auto"
+            className="max-w-lg w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 max-h-[85vh] overflow-y-auto animate-modal-panel"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -664,13 +664,13 @@ export function MaterialsView({ onNavigate, globalSearch, registerGuard }: Mater
       {/* Rename Modal */}
       {renameTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
           onClick={requestCloseRename}
           role="dialog"
           aria-modal="true"
         >
           <div
-            className="max-w-sm w-full rounded-2xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-5 shadow-2xl"
+            className="max-w-sm w-full rounded-2xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-5 shadow-2xl animate-modal-panel"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-2 mb-4">

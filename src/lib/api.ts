@@ -4,14 +4,24 @@ import type { LanguageCode, SourceCitation } from '../types.ts';
 export function sampleContext(text: string, maxChars = 12000): string {
   const clean = text.trim();
   if (clean.length <= maxChars) return clean;
-  const headLen = Math.floor(maxChars * 0.4);
-  const midLen = Math.floor(maxChars * 0.35);
-  const tailLen = maxChars - headLen - midLen - 40;
-  const midStart = Math.max(headLen, Math.floor((clean.length - midLen) / 2));
-  const head = clean.slice(0, headLen).trimEnd();
-  const mid = clean.slice(midStart, midStart + midLen).trim();
-  const tail = tailLen > 0 ? clean.slice(clean.length - tailLen).trimStart() : '';
-  return [head, mid, tail].filter(Boolean).join('\n\n[...]\n\n');
+  const headLen = Math.floor(maxChars * 0.42);
+  const midLen = Math.floor(maxChars * 0.34);
+  const tailLen = maxChars - headLen - midLen - 60;
+  const snapEnd = (idx: number) => {
+    const nl = clean.lastIndexOf('\n', idx);
+    return nl > idx - 220 && nl > 0 ? nl : idx;
+  };
+  const snapStart = (idx: number) => {
+    const nl = clean.indexOf('\n', idx);
+    return nl !== -1 && nl < idx + 220 ? nl + 1 : idx;
+  };
+  const head = clean.slice(0, snapEnd(headLen)).trimEnd();
+  const midRawStart = Math.max(head.length + 1, Math.floor((clean.length - midLen) / 2));
+  const midStart = snapStart(midRawStart);
+  const mid = clean.slice(midStart, snapEnd(midStart + midLen)).trim();
+  const tailStart = tailLen > 0 ? snapStart(Math.max(midStart + mid.length, clean.length - tailLen)) : clean.length;
+  const tail = tailStart < clean.length ? clean.slice(tailStart).trimStart() : '';
+  return [head, mid, tail].filter(Boolean).join('\n\n[...middle sections omitted for length...]\n\n');
 }
 
 interface CacheEntry<T> {
@@ -301,6 +311,15 @@ export async function embedSearchQuery(query: string): Promise<number[]> {
   return data.embedding ?? [];
 }
 
+export type AcademicNoteMode =
+  | 'comprehensive'
+  | 'exam_oriented'
+  | 'quick_revision'
+  | 'structured'
+  | 'detailed'
+  | 'revision'
+  | 'exam_prep';
+
 export async function generateSummary(
   payload: {
     title: string;
@@ -308,6 +327,7 @@ export async function generateSummary(
     summaryType: 'concise' | 'detailed' | 'chapter' | 'exam';
     difficulty: 'beginner' | 'intermediate' | 'advanced';
     length: 'short' | 'medium' | 'long';
+    weakTopics?: string[];
     forceRegenerate?: boolean;
   },
   signal?: AbortSignal
@@ -317,8 +337,10 @@ export async function generateSummary(
     overview: string;
     keyPoints: string[];
     definitions: Array<{ term: string; definition: string }>;
+    conclusions?: string[];
     revisionNotes: string[];
     examTips: string[];
+    missingFromSource?: string[];
   }>('/api/ai/summarize', payload, {
     cacheTtlMs: 60 * 60 * 1000,
     forceRegenerate: payload.forceRegenerate,
@@ -329,7 +351,10 @@ export async function generateSummary(
 export async function generateNotes(payload: {
   title: string;
   context: string;
-  noteStyle: 'structured' | 'detailed' | 'revision' | 'exam_prep';
+  noteStyle: AcademicNoteMode;
+  learningLevel?: 'beginner' | 'intermediate' | 'advanced';
+  weakTopics?: string[];
+  chapterLabel?: string;
   forceRegenerate?: boolean;
 }) {
   return postJson<{ markdown: string; cached?: boolean }>('/api/ai/notes', payload, {
@@ -342,12 +367,15 @@ export async function streamNotes(
   payload: {
     title: string;
     context: string;
-    noteStyle: 'structured' | 'detailed' | 'revision' | 'exam_prep';
+    noteStyle: AcademicNoteMode;
+    learningLevel?: 'beginner' | 'intermediate' | 'advanced';
+    weakTopics?: string[];
+    chapterLabel?: string;
     forceRegenerate?: boolean;
   },
   callbacks: {
     onDelta?: (delta: string) => void;
-    onDone?: (meta: { cached?: boolean }) => void;
+    onDone?: (meta: { cached?: boolean; incomplete?: boolean }) => void;
   },
   signal?: AbortSignal
 ): Promise<string> {
@@ -395,7 +423,7 @@ export async function streamNotes(
       if (!jsonStr) continue;
       const evt = JSON.parse(jsonStr) as
         | { type: 'delta'; text: string; cached?: boolean }
-        | { type: 'done'; cached?: boolean }
+        | { type: 'done'; cached?: boolean; incomplete?: boolean }
         | { type: 'error'; error: string };
       if (evt.type === 'delta') {
         if (evt.cached) wasCached = true;
@@ -405,10 +433,10 @@ export async function streamNotes(
         throw new Error(evt.error);
       } else if (evt.type === 'done') {
         if (evt.cached) wasCached = true;
-        if (fullText.trim()) {
+        if (!evt.incomplete && fullText.trim()) {
           writeCache(cacheKey, { markdown: fullText }, 60 * 60 * 1000);
         }
-        callbacks.onDone?.({ cached: wasCached });
+        callbacks.onDone?.({ cached: wasCached, incomplete: evt.incomplete });
       }
     }
   }
@@ -472,6 +500,7 @@ export async function generateFlashcardsApi(
     context: string;
     count: number;
     focusTopics?: string[];
+    existingQuestions?: string[];
     forceRegenerate?: boolean;
   },
   signal?: AbortSignal
@@ -570,6 +599,7 @@ export async function analyzeExamPaper(
       pattern: string;
     }>;
     questionPatterns: string[];
+    inferredPredictions?: string[];
     revisionChecklist: string[];
   }>('/api/ai/exam-paper-analyze', payload, {
     cacheTtlMs: 60 * 60 * 1000,
@@ -616,6 +646,7 @@ export async function generateLearningPathApi(
     subject: string;
     topics: string[];
     weakTopics?: string[];
+    masteredTopics?: string[];
     forceRegenerate?: boolean;
   },
   signal?: AbortSignal
@@ -693,6 +724,8 @@ export async function streamTutorChat(
     level: 'beginner' | 'intermediate' | 'advanced' | 'eli10';
     style: 'standard' | 'step_by_step' | 'analogy' | 'compare';
     language: LanguageCode;
+    weakTopics?: string[];
+    learningGoal?: string;
   },
   callbacks: {
     onSources?: (sources: SourceCitation[]) => void;

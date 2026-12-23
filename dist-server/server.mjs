@@ -106,14 +106,24 @@ function markModelFailure(model, error) {
 function compactContext(text, maxChars) {
   const clean = text.trim();
   if (clean.length <= maxChars) return clean;
-  const headLen = Math.floor(maxChars * 0.4);
-  const midLen = Math.floor(maxChars * 0.35);
-  const tailLen = maxChars - headLen - midLen - 40;
-  const midStart = Math.max(headLen, Math.floor((clean.length - midLen) / 2));
-  const head = clean.slice(0, headLen).trimEnd();
-  const mid = clean.slice(midStart, midStart + midLen).trim();
-  const tail = tailLen > 0 ? clean.slice(clean.length - tailLen).trimStart() : "";
-  return [head, mid, tail].filter(Boolean).join("\n\n[...]\n\n");
+  const headLen = Math.floor(maxChars * 0.42);
+  const midLen = Math.floor(maxChars * 0.34);
+  const tailLen = maxChars - headLen - midLen - 60;
+  const snapEnd = (idx) => {
+    const nl = clean.lastIndexOf("\n", idx);
+    return nl > idx - 220 && nl > 0 ? nl : idx;
+  };
+  const snapStart = (idx) => {
+    const nl = clean.indexOf("\n", idx);
+    return nl !== -1 && nl < idx + 220 ? nl + 1 : idx;
+  };
+  const head = clean.slice(0, snapEnd(headLen)).trimEnd();
+  const midRawStart = Math.max(head.length + 1, Math.floor((clean.length - midLen) / 2));
+  const midStart = snapStart(midRawStart);
+  const mid = clean.slice(midStart, snapEnd(midStart + midLen)).trim();
+  const tailStart = tailLen > 0 ? snapStart(Math.max(midStart + mid.length, clean.length - tailLen)) : clean.length;
+  const tail = tailStart < clean.length ? clean.slice(tailStart).trimStart() : "";
+  return [head, mid, tail].filter(Boolean).join("\n\n[...middle sections omitted for length...]\n\n");
 }
 function isDailyQuotaError(error) {
   const msg = (error instanceof Error ? error.message : String(error)).toLowerCase();
@@ -843,15 +853,32 @@ app.post("/api/ai/summarize", async (req, res) => {
       summaryType: z.enum(["concise", "detailed", "chapter", "exam"]).default("concise"),
       difficulty: z.enum(["beginner", "intermediate", "advanced"]).default("intermediate"),
       length: z.enum(["short", "medium", "long"]).default("medium"),
+      weakTopics: z.array(z.string().max(120)).max(10).optional(),
       forceRegenerate: z.boolean().optional()
     }).safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Provide study content (at least 15 characters) to summarize." });
       return;
     }
-    const { title, context, summaryType, difficulty, length, forceRegenerate = false } = parsed.data;
-    const compact = compactContext(context, 14e3);
-    const cacheKey = hashKey("summarize", title, compact, summaryType, difficulty, length);
+    const {
+      title,
+      context,
+      summaryType,
+      difficulty,
+      length,
+      weakTopics = [],
+      forceRegenerate = false
+    } = parsed.data;
+    const compact = compactContext(context, 16e3);
+    const cacheKey = hashKey(
+      "summarize_v2",
+      title,
+      compact,
+      summaryType,
+      difficulty,
+      length,
+      weakTopics.join("|")
+    );
     const schema = {
       type: "object",
       properties: {
@@ -866,23 +893,30 @@ app.post("/api/ai/summarize", async (req, res) => {
             required: ["term", "definition"]
           }
         },
+        conclusions: { type: "array", items: { type: "string" } },
         revisionNotes: { type: "array", items: { type: "string" } },
-        examTips: { type: "array", items: { type: "string" } }
+        examTips: { type: "array", items: { type: "string" } },
+        missingFromSource: { type: "array", items: { type: "string" } }
       },
       required: ["headline", "overview", "keyPoints", "definitions", "revisionNotes", "examTips"]
     };
+    const focusNote = weakTopics.length ? `Give extra clarity to these weak topics if present in the source: ${weakTopics.join(", ")}.` : "";
     await sendCachedJson(
       res,
       cacheKey,
       forceRegenerate,
       60 * 60 * 1e3,
       () => generateStructuredJson(
-        `Create a ${length}, ${summaryType} study summary at a ${difficulty} level for "${title}". Only use facts grounded in the source material.
+        `Create an accurate ${length}, ${summaryType} academic summary at a ${difficulty} level for "${title}".
+Preserve every essential concept, key definition, formula, and conclusion from the source without filler.
+When source passages include [p.X] or chapter labels, reference them accurately. Never invent page numbers or facts not in the source.
+List any important prerequisite or topic explicitly referenced as missing in "missingFromSource" (empty array if complete).
+${focusNote}
 
 SOURCE:
 ${compact}`,
         schema,
-        "You are StudyAI, an expert academic summarizer. Be crisp, structured, accurate, and exam-focused. Never invent facts not present in the source.",
+        "You are StudyAI, an expert academic summarizer. Be crisp, faithful to the source, well-structured, and exam-focused. Never invent citations or unsupported claims.",
         { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
@@ -905,13 +939,25 @@ app.post("/api/ai/tutor", async (req, res) => {
       level: z.enum(["beginner", "intermediate", "advanced", "eli10"]).default("intermediate"),
       style: z.enum(["standard", "step_by_step", "analogy", "compare"]).default("standard"),
       language: z.enum(["en", "hi", "te"]).default("en"),
+      weakTopics: z.array(z.string().max(120)).max(10).optional(),
+      learningGoal: z.string().max(240).optional(),
       stream: z.boolean().default(true)
     }).safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Please enter a valid question for the AI Tutor." });
       return;
     }
-    const { question, history = [], chunks = [], level, style, language, stream } = parsed.data;
+    const {
+      question,
+      history = [],
+      chunks = [],
+      level,
+      style,
+      language,
+      weakTopics = [],
+      learningGoal = "",
+      stream
+    } = parsed.data;
     const relevant = await rankChunks(question, chunks, 5);
     const citations = relevant.map((r, i) => ({
       index: i + 1,
@@ -925,15 +971,23 @@ app.post("/api/ai/tutor", async (req, res) => {
 ${r.text}`
     ).join("\n\n") : "NO_UPLOADED_MATERIAL_MATCHED";
     const languageName = language === "hi" ? "Hindi (\u0939\u093F\u0928\u094D\u0926\u0940)" : language === "te" ? "Telugu (\u0C24\u0C46\u0C32\u0C41\u0C17\u0C41)" : "English";
-    const levelInstruction = level === "eli10" ? "Explain like I am 10 years old using vivid everyday analogies and super simple language." : `Tailor depth and vocabulary for a ${level} student.`;
-    const styleInstruction = style === "step_by_step" ? "Break the explanation into clear numbered steps." : style === "analogy" ? "Lead with a memorable real-world analogy, then connect it to the concept." : style === "compare" ? "Present comparisons and contrasts clearly with bullet points or a concise table." : "Give a clear, encouraging, well-structured explanation with a quick example.";
-    const systemInstruction = `You are StudyAI, a warm, knowledgeable personal AI Tutor.
+    const levelInstruction = level === "eli10" ? "Explain like I am 10 years old using vivid everyday analogies and super simple language." : `Tailor depth, examples, and vocabulary for a ${level} student.`;
+    const styleInstruction = style === "step_by_step" ? "Break the explanation into clear numbered steps with a quick recap at the end." : style === "analogy" ? "Lead with a memorable real-world analogy, then connect each piece directly to the concept." : style === "compare" ? "Present comparisons and contrasts clearly using a crisp Markdown table or structured bullet points." : "Give a direct, clear, conversational explanation tailored to the student\u2019s exact question, with a concrete example when helpful.";
+    const personalizationLine = [
+      weakTopics.length ? `Student's current weak topics: ${weakTopics.join(", ")}.` : "",
+      learningGoal ? `Student's study goal: ${learningGoal}.` : ""
+    ].filter(Boolean).join(" ");
+    const systemInstruction = `You are StudyAI, a warm, sharp, conversational personal AI Tutor (think the clarity of a great teacher combined with natural AI assistant dialogue).
 Respond primarily in ${languageName}. If the student writes in Telugu, Hindi, or English, respond naturally in that same language.
 ${levelInstruction}
 ${styleInstruction}
-When source excerpts are provided, ground your answer in them and cite inline like [Source 1] or [Source 2].
-If the question asks about something NOT covered in the uploaded material, clearly state that the uploaded notes do not mention it before offering a general explanation. Never fabricate source citations.`;
-    const recentHistory = history.slice(-4).map((m) => `${m.role === "user" ? "Student" : "StudyAI"}: ${m.text.slice(0, 1200)}`).join("\n\n");
+${personalizationLine}
+Answer the student's actual question directly \u2014 never reply with generic templates or repetitive boilerplate.
+Maintain conversation continuity with prior turns when resolving pronouns or follow-up questions.
+When source excerpts are provided, ground claims in them and cite inline like [Source 1] or [Source 2].
+Clearly distinguish source facts from extra explanatory examples (label extra examples briefly as "General example:").
+If the answer is NOT in the uploaded material, state plainly that your uploaded notes do not cover that point before providing a helpful general explanation. Never invent page numbers or source citations.`;
+    const recentHistory = history.slice(-6).map((m) => `${m.role === "user" ? "Student" : "StudyAI"}: ${m.text.slice(0, 1200)}`).join("\n\n");
     const prompt = `${recentHistory ? `RECENT CONVERSATION:
 ${recentHistory}
 
@@ -959,15 +1013,25 @@ ${question}`;
       res.write(`data: ${JSON.stringify({ type: "sources", sources: citations })}
 
 `);
+      let completed = false;
       for await (const event of eventStream) {
         if (clientClosed) break;
         if (event.event_type === "step.delta" && event.delta.type === "text" && event.delta.text) {
           res.write(`data: ${JSON.stringify({ type: "delta", text: event.delta.text })}
 
 `);
+        } else if (event.event_type === "interaction.completed") {
+          completed = true;
         }
       }
-      if (!clientClosed) {
+      if (!completed && !clientClosed) {
+        res.write(
+          `data: ${JSON.stringify({ type: "done", incomplete: true })}
+
+`
+        );
+        res.end();
+      } else if (!clientClosed) {
         res.write(`data: ${JSON.stringify({ type: "done" })}
 
 `);
@@ -1106,7 +1170,18 @@ app.post("/api/ai/notes", async (req, res) => {
     const parsed = z.object({
       title: z.string().max(200),
       context: z.string().min(15).max(4e4),
-      noteStyle: z.enum(["structured", "detailed", "revision", "exam_prep"]).default("structured"),
+      noteStyle: z.enum([
+        "comprehensive",
+        "exam_oriented",
+        "quick_revision",
+        "structured",
+        "detailed",
+        "revision",
+        "exam_prep"
+      ]).default("comprehensive"),
+      learningLevel: z.enum(["beginner", "intermediate", "advanced"]).optional(),
+      weakTopics: z.array(z.string().max(120)).max(10).optional(),
+      chapterLabel: z.string().max(160).optional(),
       stream: z.boolean().optional(),
       forceRegenerate: z.boolean().optional()
     }).safeParse(req.body);
@@ -1115,9 +1190,28 @@ app.post("/api/ai/notes", async (req, res) => {
       return;
     }
     ensureGeminiKey();
-    const { title, context, noteStyle, stream = false, forceRegenerate = false } = parsed.data;
-    const compact = compactContext(context, 16e3);
-    const cacheKey = hashKey("notes", title, compact, noteStyle);
+    const {
+      title,
+      context,
+      noteStyle,
+      learningLevel = "intermediate",
+      weakTopics = [],
+      chapterLabel = "",
+      stream = false,
+      forceRegenerate = false
+    } = parsed.data;
+    const mode = noteStyle === "exam_oriented" || noteStyle === "exam_prep" ? "exam_oriented" : noteStyle === "quick_revision" || noteStyle === "revision" ? "quick_revision" : "comprehensive";
+    const maxChars = mode === "comprehensive" ? 24e3 : mode === "exam_oriented" ? 2e4 : 16e3;
+    const compact = compactContext(context, maxChars);
+    const cacheKey = hashKey(
+      "notes_v2",
+      title,
+      compact,
+      mode,
+      learningLevel,
+      chapterLabel,
+      weakTopics.join("|")
+    );
     const cachedMarkdown = !forceRegenerate ? aiResponseCache.get(cacheKey)?.markdown : void 0;
     if (cachedMarkdown !== void 0) {
       res.setHeader("X-Cache", "HIT");
@@ -1138,11 +1232,53 @@ app.post("/api/ai/notes", async (req, res) => {
       }
       return;
     }
-    const prompt = `Generate clean ${noteStyle.replace("_", " ")} study notes in Markdown for "${title}". Include clear headings, bullet summaries, key formulas/terms, bold definitions, and a quick recap box.
+    const modeInstructions = mode === "comprehensive" ? `MODE: COMPREHENSIVE ACADEMIC NOTES (teach the entire topic thoroughly from first principles without omitting key concepts).
+Include ALL applicable sections below using clean Markdown headings (skip a section ONLY if truly absent from the source \u2014 e.g., skip Formulas if there are no equations, and mention briefly if a requested detail isn't in the source):
+1. # Chapter Title${chapterLabel ? ` (${chapterLabel})` : ""}
+2. ## Introduction (clear overview of why the topic matters)
+3. ## Learning Objectives (bulleted "After studying this, you can...")
+4. ## Core Concepts & Detailed Explanations (organized with clear main headings & subheadings, preserving page/chapter tags like [p.X] wherever present in the source)
+5. ## Important Definitions (bold term + crisp, accurate definition)
+6. ## Key Points & Takeaways (scannable bullets)
+7. ## Worked Examples / Relevant Applications (label any clarifying example outside the text as *Additional explanation:*)
+8. ## Formulas & Equations (include variable definitions and what each formula computes, if present)
+9. ## Comparison Table (clean Markdown table contrasting key terms, methods, or categories whenever applicable)
+10. ## Step-by-Step Processes (numbered workflows/algorithms/derivations when applicable)
+11. ## Important Facts & Common Pitfalls
+12. ## Exam-Oriented Questions (short, conceptual & application questions with concise answer cues)
+13. ## Quick Revision Summary (tight takeaway block at the end)` : mode === "exam_oriented" ? `MODE: EXAM-ORIENTED NOTES (high-yield academic preparation focused on scoring well in exams).
+Include these sections in crisp Markdown:
+1. # Exam-Prep Notes: Title${chapterLabel ? ` \u2014 ${chapterLabel}` : ""}
+2. ## High-Yield Topics & Core Concepts (citing [p.X] / chapters where provided)
+3. ## Must-Know Definitions & Key Terms (bold term + exact exam-ready definition)
+4. ## Important Formulas, Rules & Equations (with symbol explanations, if present)
+5. ## Key Comparisons & Differences (Markdown table whenever concepts can be contrasted)
+6. ## Step-by-Step Methods / Processes (exam-scoring steps)
+7. ## Potential Examination Questions & Structured Answers (include 2-mark short, 5-mark conceptual, and application/long-answer prompts with bulleted scoring points \u2014 clearly labeled as practice questions derived from the material)
+8. ## Last-Minute Exam Checklist & Common Mistakes` : `MODE: QUICK REVISION NOTES (ultra-scannable rapid review WITHOUT dropping essential definitions, formulas, or core facts).
+Include these compact sections in Markdown:
+1. # Quick Revision: Title${chapterLabel ? ` \u2014 ${chapterLabel}` : ""}
+2. ## Core Snapshot (2-3 sentence essence)
+3. ## Essential Definitions (concise bold-term bullets)
+4. ## Must-Know Formulas & Key Facts (compact bullets / mini table)
+5. ## Key Comparisons (compact Markdown table if relevant)
+6. ## Critical Steps / Takeaways (numbered bullets)
+7. ## 5-Point Rapid Recall Check (quick self-test prompts with short answers)`;
+    const weakHint = weakTopics.length ? `STUDENT FOCUS: Emphasize clarity and worked points for these weaker topics if they appear in the source: ${weakTopics.join(", ")}.` : "";
+    const prompt = `Prepare professional, teacher-grade academic study notes in clean Markdown for "${title}" tailored to a ${learningLevel} student.
+${modeInstructions}
+${weakHint}
+
+STRICT GROUNDING RULES:
+- Base notes faithfully on the SOURCE below. Do not omit essential concepts or substitute filler paragraphs.
+- Preserve [p.X] page numbers and chapter labels ONLY when they actually appear in the source text. NEVER invent page numbers, citations, quotes, or author names.
+- Clearly distinguish facts from the source vs. any brief clarifying note you add (*Additional explanation:*).
+- If important context seems missing from the source excerpt, add a single short line under a "Source Note" saying what is not covered.
+- Avoid fluff, repetition, and generic motivational filler. Use Markdown tables, bold keywords, and numbered steps wherever they genuinely improve comprehension.
 
 SOURCE:
 ${compact}`;
-    const systemInstruction = "You are StudyAI Notes Architect. Format high-clarity academic Markdown notes strictly grounded in the provided text.";
+    const systemInstruction = "You are StudyAI Master Educator \u2014 a top university professor and note-taking expert. Write crystal-clear, beautifully structured, student-friendly academic notes in Markdown. Never invent citations or pad notes with fluff.";
     const thinkingLevel = "minimal";
     const preferredModel = FAST_MODEL;
     if (stream) {
@@ -1159,6 +1295,7 @@ ${compact}`;
       res.setHeader("X-Cache", "MISS");
       res.flushHeaders?.();
       let full = "";
+      let completed = false;
       for await (const event of eventStream) {
         if (clientClosed) break;
         if (event.event_type === "step.delta" && event.delta.type === "text" && event.delta.text) {
@@ -1166,13 +1303,43 @@ ${compact}`;
           res.write(`data: ${JSON.stringify({ type: "delta", text: event.delta.text })}
 
 `);
+        } else if (event.event_type === "interaction.completed" && event.interaction?.status === "completed") {
+          completed = true;
         }
       }
-      if (full.trim() && !clientClosed) {
+      if (!completed && !clientClosed && full.trim().length > 0) {
+        try {
+          const cont = await createInteractionTextWithFallback({
+            model: preferredModel,
+            input: `You were writing academic notes and the stream cut off mid-way. Continue seamlessly from the EXACT next character without repeating anything already written, and finish all remaining sections cleanly.
+
+ORIGINAL INSTRUCTIONS:
+${prompt}
+
+ALREADY WRITTEN (DO NOT REPEAT):
+${full.slice(-2e3)}`,
+            systemInstruction,
+            thinkingLevel,
+            timeoutMs: 4e4
+          });
+          const extra = cont.output_text ?? "";
+          if (extra.trim()) {
+            const sep = !full.endsWith(" ") && !full.endsWith("\n") && !extra.startsWith(" ") && !extra.startsWith("\n") && !/^[.,:;!?)]/.test(extra) ? " " : "";
+            const addition = `${sep}${extra}`;
+            full += addition;
+            completed = true;
+            res.write(`data: ${JSON.stringify({ type: "delta", text: addition })}
+
+`);
+          }
+        } catch {
+        }
+      }
+      if (completed && full.trim() && !clientClosed) {
         aiResponseCache.set(cacheKey, { markdown: full }, 60 * 60 * 1e3);
       }
       if (!clientClosed) {
-        res.write(`data: ${JSON.stringify({ type: "done" })}
+        res.write(`data: ${JSON.stringify({ type: "done", incomplete: !completed })}
 
 `);
         res.end();
@@ -1256,12 +1423,13 @@ app.post("/api/ai/mindmap", async (req, res) => {
       forceRegenerate,
       60 * 60 * 1e3,
       () => generateStructuredJson(
-        `Convert "${title}" into an interactive hierarchical mind map with 4 to 6 primary branches and 2 to 4 subtopics each.
+        `Convert "${title}" into a logical, hierarchical interactive mind map with 4 to 6 primary branches and 2 to 4 subtopics each.
+Organize concepts from foundational to applied with concise, non-redundant labels and meaningful explanations strictly grounded in the source.
 
 SOURCE:
 ${compact}`,
         schema,
-        "You are StudyAI Mind Map Designer. Capture core concepts and clear hierarchical relationships accurately.",
+        "You are StudyAI Mind Map Designer. Build clear parent-child concept hierarchies and logical connections grounded in the source.",
         { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
@@ -1312,12 +1480,13 @@ app.post("/api/ai/questions", async (req, res) => {
       forceRegenerate,
       60 * 60 * 1e3,
       () => generateStructuredJson(
-        `Generate ${count} high-value examination questions (mix of short-answer, long-answer, conceptual, and application-based) from "${title}".
+        `Generate ${count} distinct, high-value examination questions (balanced mix of short-answer, long-answer, conceptual, and application-based) from "${title}".
+Avoid repetitive or trivial questions. Every modelAnswer must be structured, accurate, and grounded in the source material. Never invent page references.
 
 SOURCE:
 ${compact}`,
         schema,
-        "You are StudyAI Exam Coach. Produce realistic, curriculum-aligned questions with accurate model answers grounded in the source.",
+        "You are StudyAI Exam Coach. Produce realistic, curriculum-aligned examination questions with accurate model answers grounded in the source.",
         { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
@@ -1333,15 +1502,30 @@ app.post("/api/ai/flashcards", async (req, res) => {
       context: z.string().min(10).max(4e4),
       count: z.number().min(3).max(20).default(8),
       focusTopics: z.array(z.string()).max(10).optional(),
+      existingQuestions: z.array(z.string().max(240)).max(25).optional(),
       forceRegenerate: z.boolean().optional()
     }).safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: "Provide study material or topic description to generate flashcards." });
       return;
     }
-    const { subject, context, count, focusTopics = [], forceRegenerate = false } = parsed.data;
-    const compact = compactContext(context, 12e3);
-    const cacheKey = hashKey("flashcards", subject, compact, count, focusTopics.join("|"));
+    const {
+      subject,
+      context,
+      count,
+      focusTopics = [],
+      existingQuestions = [],
+      forceRegenerate = false
+    } = parsed.data;
+    const compact = compactContext(context, 14e3);
+    const cacheKey = hashKey(
+      "flashcards_v2",
+      subject,
+      compact,
+      count,
+      focusTopics.join("|"),
+      existingQuestions.slice(0, 10).join("|")
+    );
     const schema = {
       type: "object",
       properties: {
@@ -1362,19 +1546,23 @@ app.post("/api/ai/flashcards", async (req, res) => {
       },
       required: ["cards"]
     };
-    const focusHint = focusTopics.length ? `Prioritize these weak topics: ${focusTopics.join(", ")}.` : "";
+    const focusHint = focusTopics.length ? `Prioritize these weak topics where relevant to the source: ${focusTopics.join(", ")}.` : "";
+    const dedupHint = existingQuestions.length ? `Avoid duplicating these existing flashcards: ${existingQuestions.slice(0, 12).join(" | ")}.` : "";
     await sendCachedJson(
       res,
       cacheKey,
       forceRegenerate,
       30 * 60 * 1e3,
       () => generateStructuredJson(
-        `Generate ${count} crisp active-recall flashcards for subject "${subject}". ${focusHint}
+        `Generate ${count} distinct, high-yield active-recall flashcards for subject "${subject}".
+Focus on core concepts, definitions, formulas, cause-effect relationships, and distinctions. Avoid trivial, vague, or duplicate cards.
+${focusHint}
+${dedupHint}
 
 SOURCE:
 ${compact}`,
         schema,
-        "You are StudyAI Flashcard Designer. Keep questions sharp and atomic, answers accurate and concise, and explanations intuitive.",
+        "You are StudyAI Flashcard Designer. Every card must test one meaningful concept with a sharp question, exact concise answer, and memorable explanation grounded in the source.",
         { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
@@ -1421,18 +1609,24 @@ app.post("/api/ai/quiz", async (req, res) => {
       },
       required: ["questions"]
     };
-    const weakHint = parsed.data.weakTopics?.length ? `Emphasize weak topics: ${parsed.data.weakTopics.join(", ")}.` : "";
-    const compact = compactContext(parsed.data.context, 12e3);
+    const weakHint = parsed.data.weakTopics?.length ? `Emphasize these weak topics where present in the source: ${parsed.data.weakTopics.join(", ")}.` : "";
+    const compact = compactContext(parsed.data.context, 14e3);
     const data = await generateStructuredJson(
-      `Generate a ${parsed.data.count}-question ${parsed.data.difficulty} quiz titled "${parsed.data.title}" for subject "${parsed.data.subject}". Types: ${parsed.data.questionTypes.join(", ")}. ${weakHint}
-mcq: 4 distinct options, correctAnswer matches exact option text.
-true_false: options ["True", "False"], correctAnswer "True" or "False".
-short_answer: options [], concise reference correctAnswer.
+      `Generate a ${parsed.data.count}-question ${parsed.data.difficulty} quiz titled "${parsed.data.title}" for subject "${parsed.data.subject}".
+Question types to include: ${parsed.data.questionTypes.join(", ")}.
+${weakHint}
+QUALITY RULES:
+- Every question must test a DISTINCT concept grounded in the source (no repetitive or ambiguous wording).
+- mcq: 4 distinct, plausible options; correctAnswer MUST match the exact text of one option.
+- true_false: options ["True", "False"]; correctAnswer "True" or "False".
+- short_answer: options []; concise reference correctAnswer.
+- Provide a clear explanation showing why the correct answer is right (and why a key distractor is wrong for MCQs when helpful).
+- For "mixed" difficulty, include a fair blend of easy, medium, and hard items.
 
 SOURCE:
 ${compact}`,
       schema,
-      "You are StudyAI Assessment Engine. Create unambiguous, accurate questions with clear explanations grounded in the source.",
+      "You are StudyAI Assessment Engine. Create unambiguous, source-grounded questions with exact answer keys and helpful explanations.",
       { model: FAST_MODEL, thinkingLevel: "minimal" }
     );
     res.json(data);
@@ -1558,8 +1752,8 @@ app.post("/api/ai/exam-paper-analyze", async (req, res) => {
       return;
     }
     const { title, context, forceRegenerate = false } = parsed.data;
-    const compact = compactContext(context, 16e3);
-    const cacheKey = hashKey("exam-paper", title, compact);
+    const compact = compactContext(context, 18e3);
+    const cacheKey = hashKey("exam-paper_v2", title, compact);
     const schema = {
       type: "object",
       properties: {
@@ -1578,6 +1772,7 @@ app.post("/api/ai/exam-paper-analyze", async (req, res) => {
           }
         },
         questionPatterns: { type: "array", items: { type: "string" } },
+        inferredPredictions: { type: "array", items: { type: "string" } },
         revisionChecklist: { type: "array", items: { type: "string" } }
       },
       required: ["summary", "repeatedTopics", "questionPatterns", "revisionChecklist"]
@@ -1588,12 +1783,17 @@ app.post("/api/ai/exam-paper-analyze", async (req, res) => {
       forceRegenerate,
       60 * 60 * 1e3,
       () => generateStructuredJson(
-        `Analyze this previous exam paper "${title}". Identify repeated topics, question style patterns, and prioritized revision areas.
+        `Analyze this uploaded exam paper "${title}".
+STRICTLY distinguish OBSERVED evidence from INFERRED predictions:
+- "repeatedTopics": topics ACTUALLY appearing in the provided paper, with observed count/frequency (do not invent past-year counts not in the text).
+- "questionPatterns": structural question styles directly observed in this paper (e.g., derivations, case studies, definitions).
+- "inferredPredictions": clearly hedged study predictions/likely follow-up areas based on the observed syllabus weight (never claim certainty).
+- "revisionChecklist": prioritized actionable revision steps.
 
 PAPER:
 ${compact}`,
         schema,
-        "You are StudyAI Exam Pattern Strategist. Produce practical, evidence-backed exam insights strictly from the provided paper.",
+        "You are StudyAI Exam Pattern Strategist. Clearly separate directly observed patterns from inferred predictions, and never fabricate statistics or frequencies not supported by the uploaded paper.",
         { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
@@ -1667,21 +1867,24 @@ app.post("/api/ai/study-plan", async (req, res) => {
       },
       required: ["strategy", "sessions"]
     };
+    const startMs = Date.parse(`${start}T12:00:00Z`);
+    const examMs = Date.parse(`${parsed.data.examDate}T12:00:00Z`);
+    const daysUntilExam = Number.isFinite(startMs) && Number.isFinite(examMs) ? Math.max(1, Math.min(7, Math.round((examMs - startMs) / 864e5) + 1)) : 7;
     await sendCachedJson(
       res,
       cacheKey,
       Boolean(parsed.data.forceRegenerate),
       30 * 60 * 1e3,
       () => generateStructuredJson(
-        `Create a realistic 7-day adaptive study schedule starting on ${start} for an exam on ${parsed.data.examDate}.
+        `Create a realistic ${daysUntilExam}-day adaptive study schedule starting on ${start} for an exam on ${parsed.data.examDate}.
 Subjects: ${parsed.data.subjects.join(", ")}
 Chapters/Topics: ${(parsed.data.chapters ?? []).join(", ") || "General syllabus"}
-Weak Topics (give higher priority): ${(parsed.data.weakTopics ?? []).join(", ") || "None yet"}
-Available hours/day: ${parsed.data.dailyHours}
+Weak Topics (allocate extra priority & earlier review): ${(parsed.data.weakTopics ?? []).join(", ") || "None identified yet"}
+Available hours/day: ${parsed.data.dailyHours} (total session durations on any single day must NOT exceed ${Math.round(parsed.data.dailyHours * 60)} minutes)
 Current level: ${parsed.data.prepLevel}
-Generate 10 to 16 well-paced sessions using YYYY-MM-DD dates starting from ${start}. Balance study, flashcards, revision, and quiz blocks.`,
+Generate realistic, spaced-repetition study blocks using YYYY-MM-DD dates from ${start} through the earlier of +${daysUntilExam - 1} days or ${parsed.data.examDate}. Balance learning, flashcards, revision, and practice quizzes (with exam_prep closer to the exam date).`,
         schema,
-        "You are StudyAI Study Scheduler. Design sustainable, prioritized schedules grounded in spaced repetition and exam readiness.",
+        "You are StudyAI Study Scheduler. Design sustainable, deadline-aware, prioritized schedules without overloading any single day.",
         { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );
@@ -1696,6 +1899,7 @@ app.post("/api/ai/learning-path", async (req, res) => {
       subject: z.string().min(1).max(80),
       topics: z.array(z.string().max(140)).min(1).max(30),
       weakTopics: z.array(z.string().max(140)).max(20).optional(),
+      masteredTopics: z.array(z.string().max(140)).max(20).optional(),
       forceRegenerate: z.boolean().optional()
     }).safeParse(req.body);
     if (!parsed.success) {
@@ -1703,10 +1907,11 @@ app.post("/api/ai/learning-path", async (req, res) => {
       return;
     }
     const cacheKey = hashKey(
-      "learning-path",
+      "learning-path_v2",
       parsed.data.subject,
       parsed.data.topics.join("|"),
-      (parsed.data.weakTopics ?? []).join("|")
+      (parsed.data.weakTopics ?? []).join("|"),
+      (parsed.data.masteredTopics ?? []).join("|")
     );
     const schema = {
       type: "object",
@@ -1736,9 +1941,12 @@ app.post("/api/ai/learning-path", async (req, res) => {
       Boolean(parsed.data.forceRegenerate),
       60 * 60 * 1e3,
       () => generateStructuredJson(
-        `Organize these "${parsed.data.subject}" topics into a prerequisite-aware learning path: ${parsed.data.topics.join(", ")}. Weak topics to prioritize: ${(parsed.data.weakTopics ?? []).join(", ") || "none"}. Mark the first step as "recommended" and others "upcoming".`,
+        `Organize these "${parsed.data.subject}" topics into a logical prerequisite-first learning path: ${parsed.data.topics.join(", ")}.
+Weak topics (prioritize and give deeper focus): ${(parsed.data.weakTopics ?? []).join(", ") || "none"}.
+Already mastered topics (mark status "completed" with short recap minutes): ${(parsed.data.masteredTopics ?? []).join(", ") || "none"}.
+Mark the highest-priority non-mastered step as "recommended" and remaining non-mastered steps as "upcoming".`,
         schema,
-        "You are StudyAI Curriculum Architect.",
+        "You are StudyAI Curriculum Architect. Sequence topics from foundational prerequisites to advanced concepts, adapting realistically to student mastery.",
         { model: FAST_MODEL, thinkingLevel: "minimal" }
       )
     );

@@ -45,17 +45,6 @@ interface HistoryEntry {
   studioTab?: string;
 }
 
-const SECTION_LABELS: Record<NavSection, string> = {
-  dashboard: 'Dashboard',
-  materials: 'My Materials',
-  studio: 'AI Learning Studio',
-  flashcards: 'Flashcards',
-  quizzes: 'Practice & Quizzes',
-  planner: 'Smart Study Planner',
-  analytics: 'Performance Analytics',
-  settings: 'Settings',
-};
-
 const VALID_SECTIONS: NavSection[] = [
   'dashboard',
   'materials',
@@ -93,8 +82,12 @@ function StudyAIWorkspace() {
   const previousEntry = navStack.length > 1 ? navStack[navStack.length - 2] : null;
   const activeRef = useRef<NavSection>(active);
   activeRef.current = active;
+  const studioTabRef = useRef<string>(studioTab);
+  studioTabRef.current = studioTab;
   const navStackRef = useRef<HistoryEntry[]>(navStack);
   navStackRef.current = navStack;
+  const pushedDepthRef = useRef<number>(0);
+  const suppressNextPopRef = useRef<boolean>(false);
 
   const [pendingAction, setPendingAction] = useState<{
     message: string;
@@ -134,6 +127,17 @@ function StudyAIWorkspace() {
             '',
             window.location.pathname + window.location.search
           );
+          pushedDepthRef.current += 1;
+        } catch {
+          // Ignore restricted history API contexts
+        }
+      } else if (mode === 'replace') {
+        try {
+          window.history.replaceState(
+            { studyai: true, entry },
+            '',
+            window.location.pathname + window.location.search
+          );
         } catch {
           // Ignore restricted history API contexts
         }
@@ -161,6 +165,11 @@ function StudyAIWorkspace() {
   useEffect(() => {
     if (!user) return;
     const handlePopState = (event: PopStateEvent) => {
+      if (suppressNextPopRef.current) {
+        suppressNextPopRef.current = false;
+        return;
+      }
+
       const stateEntry = event.state?.studyai ? event.state.entry : null;
       const targetEntry: HistoryEntry =
         stateEntry && isValidSection(stateEntry.section)
@@ -169,7 +178,16 @@ function StudyAIWorkspace() {
           ? navStackRef.current[navStackRef.current.length - 2]
           : { section: 'dashboard' };
 
-      if (targetEntry.section === activeRef.current && targetEntry.studioTab === undefined) {
+      if (pushedDepthRef.current > 0) {
+        pushedDepthRef.current -= 1;
+      }
+
+      const sameStudioTab =
+        targetEntry.section !== 'studio' ||
+        targetEntry.studioTab === undefined ||
+        targetEntry.studioTab === studioTabRef.current;
+
+      if (targetEntry.section === activeRef.current && sameStudioTab) {
         return;
       }
 
@@ -183,12 +201,24 @@ function StudyAIWorkspace() {
             '',
             window.location.pathname + window.location.search
           );
+          pushedDepthRef.current += 1;
         } catch {
           // Ignore
         }
         setPendingAction({
           message: warning,
-          run: () => commitNavigate(targetEntry, 'pop'),
+          run: () => {
+            commitNavigate(targetEntry, 'pop');
+            if (pushedDepthRef.current > 0) {
+              suppressNextPopRef.current = true;
+              pushedDepthRef.current -= 1;
+              try {
+                window.history.back();
+              } catch {
+                suppressNextPopRef.current = false;
+              }
+            }
+          },
         });
         return;
       }
@@ -243,6 +273,26 @@ function StudyAIWorkspace() {
     [active, studioTab, commitNavigate]
   );
 
+  const performPopBack = useCallback(
+    (target: HistoryEntry) => {
+      if (navStackRef.current.length > 1) {
+        commitNavigate(target, 'pop');
+        if (pushedDepthRef.current > 0) {
+          suppressNextPopRef.current = true;
+          pushedDepthRef.current -= 1;
+          try {
+            window.history.back();
+          } catch {
+            suppressNextPopRef.current = false;
+          }
+        }
+      } else {
+        commitNavigate({ section: 'dashboard' }, 'replace');
+      }
+    },
+    [commitNavigate]
+  );
+
   const handleBack = useCallback(() => {
     const target: HistoryEntry = previousEntry ?? { section: 'dashboard' };
     const guard = guardsRef.current.get(active);
@@ -250,18 +300,12 @@ function StudyAIWorkspace() {
     if (warning) {
       setPendingAction({
         message: warning,
-        run: () => {
-          commitNavigate(target, 'pop');
-        },
+        run: () => performPopBack(target),
       });
       return;
     }
-    if (navStack.length > 1) {
-      commitNavigate(target, 'pop');
-    } else {
-      commitNavigate({ section: 'dashboard' }, 'replace');
-    }
-  }, [active, previousEntry, navStack.length, commitNavigate]);
+    performPopBack(target);
+  }, [active, previousEntry, performPopBack]);
 
   if (!authReady) {
     return (
@@ -278,26 +322,23 @@ function StudyAIWorkspace() {
     return <AuthScreen />;
   }
 
-  const previousLabel = previousEntry ? SECTION_LABELS[previousEntry.section] : 'Dashboard';
-
   return (
     <AppShell
       active={active}
       onNavigate={handleNavigate}
       canGoBack={navStack.length > 1 || active !== 'dashboard'}
-      previousLabel={active !== 'dashboard' ? previousLabel : undefined}
       onBack={handleBack}
       globalSearch={globalSearch}
       onGlobalSearchChange={setGlobalSearch}
     >
       {visited.has('dashboard') && (
-        <div className={active === 'dashboard' ? '' : 'hidden'}>
+        <div className={active === 'dashboard' ? 'animate-view-enter' : 'hidden'}>
           <DashboardView onNavigate={handleNavigate} />
         </div>
       )}
       <Suspense fallback={<ViewFallback />}>
         {visited.has('materials') && (
-          <div className={active === 'materials' ? '' : 'hidden'}>
+          <div className={active === 'materials' ? 'animate-view-enter' : 'hidden'}>
             <MaterialsView
               onNavigate={handleNavigate}
               globalSearch={globalSearch}
@@ -306,7 +347,7 @@ function StudyAIWorkspace() {
           </div>
         )}
         {visited.has('studio') && (
-          <div className={active === 'studio' ? '' : 'hidden'}>
+          <div className={active === 'studio' ? 'animate-view-enter' : 'hidden'}>
             <AIStudioView
               initialTab={studioTab}
               onCloseSection={handleBack}
@@ -315,12 +356,12 @@ function StudyAIWorkspace() {
           </div>
         )}
         {visited.has('flashcards') && (
-          <div className={active === 'flashcards' ? '' : 'hidden'}>
+          <div className={active === 'flashcards' ? 'animate-view-enter' : 'hidden'}>
             <FlashcardsView registerGuard={(g) => registerGuard('flashcards', g)} />
           </div>
         )}
         {visited.has('quizzes') && (
-          <div className={active === 'quizzes' ? '' : 'hidden'}>
+          <div className={active === 'quizzes' ? 'animate-view-enter' : 'hidden'}>
             <QuizzesView
               isActive={active === 'quizzes'}
               onCloseSection={handleBack}
@@ -329,17 +370,17 @@ function StudyAIWorkspace() {
           </div>
         )}
         {visited.has('planner') && (
-          <div className={active === 'planner' ? '' : 'hidden'}>
+          <div className={active === 'planner' ? 'animate-view-enter' : 'hidden'}>
             <PlannerView registerGuard={(g) => registerGuard('planner', g)} />
           </div>
         )}
         {visited.has('analytics') && (
-          <div className={active === 'analytics' ? '' : 'hidden'}>
+          <div className={active === 'analytics' ? 'animate-view-enter' : 'hidden'}>
             <AnalyticsView onNavigate={handleNavigate} />
           </div>
         )}
         {visited.has('settings') && (
-          <div className={active === 'settings' ? '' : 'hidden'}>
+          <div className={active === 'settings' ? 'animate-view-enter' : 'hidden'}>
             <SettingsView registerGuard={(g) => registerGuard('settings', g)} />
           </div>
         )}

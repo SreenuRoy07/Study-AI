@@ -261,7 +261,10 @@ export function AnalyticsView({ onNavigate }: AnalyticsViewProps) {
                     <span className="text-rose-600 tabular-nums">{t.masteryScore}%</span>
                   </div>
                   <div className="mt-1.5 h-1.5 rounded-full bg-rose-100 dark:bg-slate-800 overflow-hidden">
-                    <div className="h-full bg-rose-500" style={{ width: `${t.masteryScore}%` }} />
+                    <div
+                      className="h-full bg-rose-500 transition-[width] duration-500 ease-out"
+                      style={{ width: `${t.masteryScore}%` }}
+                    />
                   </div>
                 </button>
               ))}
@@ -294,7 +297,10 @@ export function AnalyticsView({ onNavigate }: AnalyticsViewProps) {
                     <span className="text-emerald-600 tabular-nums">{t.masteryScore}%</span>
                   </div>
                   <div className="mt-1.5 h-1.5 rounded-full bg-emerald-100 dark:bg-slate-800 overflow-hidden">
-                    <div className="h-full bg-emerald-500" style={{ width: `${t.masteryScore}%` }} />
+                    <div
+                      className="h-full bg-emerald-500 transition-[width] duration-500 ease-out"
+                      style={{ width: `${t.masteryScore}%` }}
+                    />
                   </div>
                 </button>
               ))}
@@ -306,13 +312,13 @@ export function AnalyticsView({ onNavigate }: AnalyticsViewProps) {
       {/* Topic Detail Modal */}
       {selectedTopic && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
           onClick={() => setSelectedTopic(null)}
           role="dialog"
           aria-modal="true"
         >
           <div
-            className="max-w-md w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4"
+            className="max-w-md w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4 animate-modal-panel"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -398,13 +404,13 @@ export function AnalyticsView({ onNavigate }: AnalyticsViewProps) {
       {/* Subject Detail Modal */}
       {selectedSubject && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
           onClick={() => setSelectedSubject(null)}
           role="dialog"
           aria-modal="true"
         >
           <div
-            className="max-w-lg w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4 max-h-[85vh] overflow-y-auto"
+            className="max-w-lg w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 shadow-2xl p-6 space-y-4 max-h-[85vh] overflow-y-auto animate-modal-panel"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">

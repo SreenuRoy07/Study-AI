@@ -208,12 +208,17 @@ export function FlashcardsView({ registerGuard }: FlashcardsViewProps) {
         throw new Error('Select a material or enter notes/topic text to generate flashcards.');
       }
       const weak = topicMastery.filter((t) => t.isWeak).map((w) => w.topic);
+      const existingQuestions = flashcards
+        .filter((c) => c.subject === subject)
+        .map((c) => c.question)
+        .slice(0, 15);
       const res = await generateFlashcardsApi(
         {
           subject,
           context,
           count: genCount,
           focusTopics: weak,
+          existingQuestions,
         },
         genAbortRef.current.signal
       );
@@ -416,8 +421,9 @@ export function FlashcardsView({ registerGuard }: FlashcardsViewProps) {
 
           {/* 3D Flip Card */}
           <div
+            key={activeCard.id}
             onClick={() => setFlipped((f) => !f)}
-            className="perspective-1000 h-[310px] cursor-pointer select-none"
+            className="perspective-1000 h-[310px] cursor-pointer select-none animate-card-switch hover-lift"
           >
             <div
               className={`relative w-full h-full transition-transform duration-500 transform-style-preserve-3d ${
@@ -463,7 +469,7 @@ export function FlashcardsView({ registerGuard }: FlashcardsViewProps) {
               <button
                 key={btn.q}
                 onClick={() => void handleReview(btn.q)}
-                className={`py-2.5 rounded-xl border text-center transition cursor-pointer ${btn.cls}`}
+                className={`py-2.5 rounded-xl border text-center transition cursor-pointer btn-press ${btn.cls}`}
               >
                 <div className="text-xs font-bold">{btn.label}</div>
                 <div className="text-[10px] opacity-75">{btn.sub}</div>
@@ -498,7 +504,7 @@ export function FlashcardsView({ registerGuard }: FlashcardsViewProps) {
       {/* AI Generate Modal */}
       {genOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
           onClick={() => {
             if (!genBusy) setGenOpen(false);
           }}
@@ -506,7 +512,7 @@ export function FlashcardsView({ registerGuard }: FlashcardsViewProps) {
           aria-modal="true"
         >
           <div
-            className="max-w-md w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4"
+            className="max-w-md w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-4 animate-modal-panel"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -605,7 +611,7 @@ export function FlashcardsView({ registerGuard }: FlashcardsViewProps) {
       {/* Create/Edit Card Modal */}
       {editOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs animate-modal-backdrop"
           onClick={requestCloseEdit}
           role="dialog"
           aria-modal="true"
@@ -613,7 +619,7 @@ export function FlashcardsView({ registerGuard }: FlashcardsViewProps) {
           <form
             onSubmit={handleSaveCard}
             onClick={(e) => e.stopPropagation()}
-            className="max-w-md w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-3"
+            className="max-w-md w-full rounded-3xl bg-white dark:bg-[#131932] border border-slate-200 dark:border-slate-800 p-6 shadow-2xl space-y-3 animate-modal-panel"
           >
             <div className="flex items-center justify-between mb-1">
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">

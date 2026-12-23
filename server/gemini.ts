@@ -120,14 +120,24 @@ export function markModelFailure(model: string, error: unknown): void {
 export function compactContext(text: string, maxChars: number): string {
   const clean = text.trim();
   if (clean.length <= maxChars) return clean;
-  const headLen = Math.floor(maxChars * 0.4);
-  const midLen = Math.floor(maxChars * 0.35);
-  const tailLen = maxChars - headLen - midLen - 40;
-  const midStart = Math.max(headLen, Math.floor((clean.length - midLen) / 2));
-  const head = clean.slice(0, headLen).trimEnd();
-  const mid = clean.slice(midStart, midStart + midLen).trim();
-  const tail = tailLen > 0 ? clean.slice(clean.length - tailLen).trimStart() : '';
-  return [head, mid, tail].filter(Boolean).join('\n\n[...]\n\n');
+  const headLen = Math.floor(maxChars * 0.42);
+  const midLen = Math.floor(maxChars * 0.34);
+  const tailLen = maxChars - headLen - midLen - 60;
+  const snapEnd = (idx: number) => {
+    const nl = clean.lastIndexOf('\n', idx);
+    return nl > idx - 220 && nl > 0 ? nl : idx;
+  };
+  const snapStart = (idx: number) => {
+    const nl = clean.indexOf('\n', idx);
+    return nl !== -1 && nl < idx + 220 ? nl + 1 : idx;
+  };
+  const head = clean.slice(0, snapEnd(headLen)).trimEnd();
+  const midRawStart = Math.max(head.length + 1, Math.floor((clean.length - midLen) / 2));
+  const midStart = snapStart(midRawStart);
+  const mid = clean.slice(midStart, snapEnd(midStart + midLen)).trim();
+  const tailStart = tailLen > 0 ? snapStart(Math.max(midStart + mid.length, clean.length - tailLen)) : clean.length;
+  const tail = tailStart < clean.length ? clean.slice(tailStart).trimStart() : '';
+  return [head, mid, tail].filter(Boolean).join('\n\n[...middle sections omitted for length...]\n\n');
 }
 
 export interface RetryOptions {
